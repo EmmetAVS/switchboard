@@ -26,7 +26,7 @@ Open the Worker’s `workers.dev` address, enter the setup code, and create a pa
 
 ### 3. Save recovery codes
 
-In **Settings**, choose **Make backup codes** and store the codes somewhere safe. Add a second passkey if you have another device or security key. If you lose access, choose **Use a backup code** at sign-in and add a new passkey.
+Save the backup codes shown after you claim. To replace lost codes, use **Make backup codes** in **Settings** while you can still sign in. Add a second passkey if you have another device or security key. If you lose access, choose **Use a backup code** at sign-in and add a new passkey.
 
 ### 4. Add an account (one per app login)
 Dashboard → Accounts → Add an account.

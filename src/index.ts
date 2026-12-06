@@ -30,7 +30,7 @@ export interface Env {
   UPSTREAM_REPO?: string;      // owner/name of the upstream repo, for the "update available" check
 }
 
-export const VERSION = "0.5.0";
+const VERSION = "0.5.0";
 
 /**
  * The install's public URL: PUBLIC_URL when set; otherwise the URL the owner claimed the install on (pinned at claim,
