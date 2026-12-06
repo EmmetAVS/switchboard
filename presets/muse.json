@@ -1,0 +1,35 @@
+{
+  "id": "muse",
+  "name": "Muse",
+  "version": 1,
+  "status": "verified-for-owner",
+  "instructions_where": "Send it to Muse once, as a chat message: Muse keeps it as a standing instruction.",
+  "connector": {
+    "auth": "oauth",
+    "dcr": true,
+    "writes": true,
+    "redirect_uris": [],
+    "add_steps": [
+      "In the dashboard, click Connect on the account",
+      "In Muse, paste the connector URL ({connector_url})",
+      "Click the Connect button Muse shows; a popup opens",
+      "Sign in with your passkey in the popup and approve"
+    ]
+  },
+  "wake": {
+    "kind": "email",
+    "add_steps": [
+      "Muse trusts exact sender addresses: verify {relay} once in Muse",
+      "Send the prompt below to Muse once, as a chat message: Muse keeps it as a standing instruction about Switchboard notifications"
+    ]
+  },
+  "cappable": "none",
+  "mailbox": {
+    "needs_outside_mail": true,
+    "note": "Muse can't click a Cloudflare verification link, so reaching it needs Resend or Workers Paid Email Sending"
+  },
+  "open_thread_phrase": "open thread {name}",
+  "quirks": [
+    "One persistent agent with its own tools: it cannot be capped, so only requesters at or above its trust may wake it"
+  ]
+}

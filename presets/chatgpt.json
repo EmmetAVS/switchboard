@@ -1,0 +1,27 @@
+{
+  "id": "chatgpt",
+  "name": "ChatGPT",
+  "version": 1,
+  "status": "partly-verified",
+  "instructions_where": "Put it in ChatGPT's custom instructions or memory (its personalization settings).",
+  "connector": {
+    "auth": "oauth",
+    "dcr": true,
+    "writes": "plan-dependent",
+    "writes_note": "Write tools need ChatGPT Business, Enterprise or Edu; Pro connects read/fetch servers only (help.openai.com/en/articles/12584461)",
+    "redirect_uris": [],
+    "add_steps": [
+      "chatgpt.com/plugins → + → Add custom MCP server",
+      "Name: Switchboard {label}; Server URL: {connector_url}",
+      "Authentication: OAuth → 'I understand and want to continue' → Create as a plugin",
+      "Install it, then type @ in a chat to use it"
+    ]
+  },
+  "wake": null,
+  "cappable": "none",
+  "mailbox": null,
+  "open_thread_phrase": "@Switchboard open thread {name}",
+  "quirks": [
+    "Needs refresh tokens, or ChatGPT silently loses access when the first token expires"
+  ]
+}

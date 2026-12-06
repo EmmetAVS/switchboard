@@ -1,0 +1,2 @@
+# Supply a unique random value in the Cloudflare secret field. Leave this example empty.
+SETUP_SECRET=

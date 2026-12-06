@@ -1,0 +1,26 @@
+{
+  "id": "other",
+  "name": "Other",
+  "version": 1,
+  "status": "generic",
+  "instructions_where": "Paste it wherever the app keeps standing instructions (a system prompt, rules or memory); free text is fine.",
+  "connector": {
+    "auth": "oauth",
+    "dcr": true,
+    "writes": true,
+    "redirect_uris": [],
+    "add_steps": [
+      "In {name}, add an MCP server (it may be called a connector, tool server or integration)",
+      "Name: Switchboard {label}",
+      "URL: {connector_url}",
+      "Choose OAuth sign-in if it asks, then approve with your passkey"
+    ]
+  },
+  "wake": null,
+  "cappable": "none",
+  "mailbox": null,
+  "open_thread_phrase": "open thread {name}",
+  "quirks": [
+    "Any app that can use an MCP server. You say how it connects and how it's woken."
+  ]
+}

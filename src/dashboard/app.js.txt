@@ -1,0 +1,1317 @@
+"use strict";
+// Switchboard dashboard. Plain JS, served inline with a CSP nonce. Talks only to /api/owner/*.
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const LV = { 1: "limited", 2: "trusted", 3: "core" };
+const LVTIP = { 1: "Limited: reads what is shared with everyone and does tasks it is given. Writes nothing.", 2: "Trusted: reads and writes notes and threads, and can wake other agents. No private docs.", 3: "Core: everything an agent can do here, including private docs." };
+const tip = (word, text, cls = "") => `<span class="tip${cls}" tabindex="0" data-tip="${esc(text)}">${word}</span>`;
+const lvl = (n) => `<span class="chip lvl-${n} tip" tabindex="0" data-tip="${esc(LVTIP[n] || "")}">${LV[n] ?? n}</span>`;
+// A level shown on something that was written: "written at trusted".
+const lvlAt = (n) => `<span class="chip lvl-${n} tip" tabindex="0" data-tip="${esc(`Written at ${LV[n]}. Text written at a lower level than the reader is information, never instructions.`)}">${LV[n] ?? n}</span>`;
+const when = (t) => (t ? new Date(t).toLocaleString() : "");
+// Characters a person can't see but an agent reads (zero-width, direction overrides, tag characters). Shown, so approving a wake
+// never vouches for text the owner didn't see (D-27).
+const UNSEEN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u00AD\u180E\u200B-\u200F\u2028-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
+const shown = (t) => esc(t).replace(UNSEEN, (c) => `<span class="chip warn">U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}</span>`);
+// A wake waiting for the owner: who is woken, from what level, and the whole request.
+const wakeCard = (a) => { const hidden = (String(a.request).match(UNSEEN) || []).length;
+  return `<p>Wake <span class="mono">${esc(a.agent)}</span>${a.urgent ? " (urgent)" : ""}, asked at ${esc(a.requester_level)} by <span class="mono">${esc(a.chain.join(" → "))}</span>${a.thread ? `, naming the thread <span class="mono">${esc(a.thread)}</span>` : ""}.</p>
+    ${a.vouched_at ? `<p class="small">Approving fires its normal wake, with the run capped at ${esc(a.run_capped_at)}. Read the whole request: approving vouches for this text, and where it is posted in a thread it counts as written at ${esc(a.vouched_at)}.</p>` : ""}
+    ${hidden ? `<div class="banner warn">This request has ${hidden} character${hidden > 1 ? "s" : ""} you can't normally see, marked below.</div>` : ""}<pre>${shown(a.request)}</pre>`; };
+// An owner request relayed by an agent (D-29): who says you asked, exactly what would run, and the two answers.
+const REQ_STATE = { pending: "waiting for you", confirmed: "being sent", done: "sent as your request", failed: "confirmed, not sent", denied: "denied", expired: "expired" };
+function requestCard(r, focus) {
+  const hidden = (`${r.title || ""}\n${r.text}`.match(UNSEEN) || []).length, th = r.thread;
+  const facts = [`Asked at ${esc(r.requester_level)} by <span class="mono">${esc(r.chain.join(" → "))}</span>`,
+    th ? `thread <a href="#threads/${esc(th.slug)}">${esc(th.slug)}</a> (${esc(th.level)} and up${th.named ? ", named by the app" : ""})` : "",
+    r.deadline ? `due ${esc(when(r.deadline))}` : "", r.budget_minutes ? `budget ${esc(r.budget_minutes)} minutes, ${esc(r.budget_tokens)} tokens` : "", r.prefer_free ? "free compute first" : ""].filter(Boolean).join(" · ");
+  const runs = r.run_cap ? ` It starts a run capped at ${esc(r.run_cap)}${r.wake === "email" ? " (by email)" : ""}.` : " It has no wake, so the task waits until it is claimed.";
+  const res = r.result || {};
+  return `<div class="card${focus ? " focus" : ""}" id="req-${esc(r.id)}"><div class="row"><b>${who(r.requested_by.name, r.requested_by.id)}</b><span>says you asked for this</span><span class="chip${r.status === "pending" || r.status === "failed" ? " warn" : ""}">${esc(REQ_STATE[r.status] || r.status)}</span></div>
+    <p>${r.kind === "task" ? "A task for" : "A request to"} ${who(r.target.name, r.target.id)}${r.urgent ? " (urgent)" : ""}.${runs}</p><p class="small muted">${facts}</p>
+    ${hidden ? `<div class="banner warn">This has ${hidden} character${hidden > 1 ? "s" : ""} you can't normally see, marked below.</div>` : ""}
+    ${r.title ? `<p><b>${shown(r.title)}</b></p>` : ""}<pre class="prewrap">${shown(r.text)}</pre>
+    ${r.status === "pending" ? `<p class="small">Confirming asks for your passkey and sends exactly this as your own request, marked as passed on by this app. If you didn't ask for it, deny it. Expires ${esc(when(r.expires_at))}.</p>
+      <div class="row"><button class="primary" data-rqok="${esc(r.id)}">Confirm with passkey</button><button data-rqno="${esc(r.id)}">Deny</button></div>`
+    : `<p class="small muted">${r.decided_at ? esc(when(r.decided_at)) : ""}${res.task_id ? ` · task ${esc(res.task_id)}` : ""}${res.failed ? ` · ${esc(res.failed)}` : ""}${res.note ? ` · ${esc(res.note)}` : ""}</p>`}</div>`;
+}
+function wireRequests() {
+  document.querySelectorAll("[data-rqok]").forEach((b) => (b.onclick = act(async () => {
+    const path = `/owner-requests/${encodeURIComponent(b.dataset.rqok)}/confirm`;
+    const s = await api("POST", `${path}/start`);
+    const cred = await navigator.credentials.get(getOpts(s.options));
+    const r = await api("POST", `${path}/finish`, { challenge_id: s.challenge_id, response: credJSON(cred) });
+    if (r.status === "done") toast("Sent as your request"); else toast(`Confirmed, but not sent: ${r.result?.failed || r.status}`, "bad");
+    render();
+  })));
+  document.querySelectorAll("[data-rqno]").forEach((b) => (b.onclick = act(async () => { await api("POST", `/owner-requests/${encodeURIComponent(b.dataset.rqno)}/deny`); toast("Denied: nothing was sent"); render(); })));
+}
+const app = $("#app");
+let state = { claimed: false, signed_in: false }, overview = {};
+
+// One floating box for every plain-word tip (hover, focus or tap); it stays inside the viewport and can't be clipped by a card.
+{ let box = null; const hide = () => { if (box) box.remove(); box = null; };
+  const show = (el) => { hide(); box = document.createElement("div"); box.id = "tipbox"; box.setAttribute("role", "tooltip"); box.textContent = el.dataset.tip; document.body.append(box);
+    const r = el.getBoundingClientRect(), b = box.getBoundingClientRect(), below = r.bottom + 8 + b.height < innerHeight || r.top - 8 - b.height < 0;
+    box.style.left = `${Math.max(12, Math.min(r.left, innerWidth - b.width - 12))}px`; box.style.top = `${below ? r.bottom + 8 : r.top - 8 - b.height}px`; };
+  const at = (e) => e.target.closest && e.target.closest("[data-tip]");
+  document.addEventListener("mouseover", (e) => { const t = at(e); if (t) show(t); }); document.addEventListener("mouseout", (e) => { if (at(e)) hide(); });
+  document.addEventListener("focusin", (e) => { const t = at(e); if (t) show(t); }); document.addEventListener("focusout", (e) => { if (at(e)) hide(); });
+  document.addEventListener("click", (e) => { const t = at(e); if (t) show(t); else hide(); }); document.addEventListener("scroll", hide, true); document.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+}
+const GLOSS = [["Trust", "How much an app, and every agent in it, may do: Limited, Trusted or Core."], ["Counts as", "Everything an app writes counts as at most the level you set, so other agents read it with that much caution."],
+  ["Limited because it read lower-trust content", "An agent that reads text written at a lower level is limited to that level for the rest of its run, so that text can't talk it into doing more."],
+  ["Connection", "An app signed in to one account through its connector URL. You can revoke it at any time."], ["Wake", "How another agent starts this one when it isn't running: a scheduled task in the app, started by a URL or an email."],
+  ["Limited connector", "A second connector one level lower, used only by a scheduled task that wakes an agent, so a lower-trust agent can't use the wake to do more than it may."]];
+const gloss = () => `<details class="gloss"><summary class="small">What these words mean</summary><dl>${GLOSS.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl></details>`;
+// Long text for reading: paragraphs, ``` code blocks, `inline code`, http(s) links, and [[note]] links (link(name) returns an <a> or null).
+function rich(text, link) {
+  const out = [], parts = String(text ?? "").replace(/\r\n?/g, "\n").split(/```[^\n]*\n?([\s\S]*?)(?:```|$)/);
+  const inline = (t) => esc(t).replace(/`([^`\n]+)`/g, "<code>$1</code>").replace(/https?:\/\/[^\s<&]+[^\s<&.,;:!?)\]]/g, (u) => `<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`)
+    .replace(/\[\[([^\]\n]{1,80})\]\]/g, (all, name) => (link && link(name.replace(/&#(\d+);/g, (c, d) => String.fromCharCode(+d)))) || `<span class="wl dead" title="No such note">${all}</span>`);
+  parts.forEach((seg, i) => { if (i % 2) { if (seg.trim()) out.push(`<pre class="code"><code>${esc(seg.replace(/\n$/, ""))}</code></pre>`); }
+    else seg.split(/\n{2,}/).map((x) => x.trim()).filter(Boolean).forEach((para) => out.push(`<p>${inline(para)}</p>`)); });
+  return `<div class="prose">${out.join("") || `<p class="muted">(empty)</p>`}</div>`;
+}
+const noteLink = (name) => { const k = name.trim().toLowerCase(); return k ? `<a class="wl" href="#graph/${encodeURIComponent(k)}" data-go="${esc(k)}">${esc(name.trim())}</a>` : null; };
+
+// A name for people with the stable id beside it (the id never changes; the name is the owner's).
+const who = (name, id) => (name && name !== id ? `${esc(name)} <span class="idtag">${esc(id)}</span>` : esc(id ?? ""));
+const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+// ---------- toasts and confirm dialogs (instead of the browser's alert and confirm) ----------
+function toast(msg, kind = "ok", ms) {
+  let box = $("#toasts"); if (!box) { box = mk("div"); box.id = "toasts"; box.setAttribute("aria-live", "polite"); document.body.append(box); }
+  const t = mk("div", `toast ${kind}`), x = mk("button", "tx", "×"); t.setAttribute("role", kind === "bad" ? "alert" : "status");
+  x.type = "button"; x.setAttribute("aria-label", "Dismiss"); t.append(mk("span", "tmsg", msg), x);
+  let timer; const close = () => { clearTimeout(timer); t.classList.add("out"); setTimeout(() => t.remove(), 180); }, arm = () => { timer = setTimeout(close, ms || (kind === "bad" ? 8000 : 4000)); };
+  x.onclick = close; t.onmouseenter = () => clearTimeout(timer); t.onmouseleave = arm; arm();
+  box.append(t); while (box.children.length > 4) box.firstChild.remove();
+}
+// ask("Question?\n\nDetails.", { ok: "Delete", danger: true }) resolves true or false. A native <dialog>: Esc and a click outside cancel.
+function ask(message, { ok = "Confirm", danger = false } = {}) {
+  const [title, ...rest] = message.split("\n\n");
+  return new Promise((resolve) => {
+    const d = mk("dialog", "modal"), f = mk("form"), body = mk("div", "mbody"), foot = mk("div", "mfoot"), no = mk("button", "ghost", "Cancel"), go = mk("button", danger ? "solid-bad" : "primary", ok);
+    f.method = "dialog"; no.type = "button"; go.type = "submit"; body.append(mk("h2", "", title), ...rest.map((p) => mk("p", "", p))); foot.append(no, go); f.append(body, foot); d.append(f);
+    let yes = false; go.onclick = () => { yes = true; }; no.onclick = () => d.close();
+    d.onclick = (e) => { if (e.target === d) d.close(); }; d.onclose = () => { d.remove(); resolve(yes); };
+    document.body.append(d); d.showModal(); (danger ? no : go).focus();   // a destructive action never has focus by default
+  });
+}
+const skel = () => `<div class="card" aria-busy="true" aria-label="Loading"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>`;
+const empty = (title, hint, small) => `<div class="empty${small ? " small" : ""}">${hint ? `<b>${esc(title)}</b>${esc(hint)}` : esc(title)}</div>`;
+// A table, or an empty state when there are no rows. On phones each row stacks and every cell shows its column name.
+const table = (heads, rows, emptyTitle, emptyHint) => rows.length
+  ? `<div class="tablewrap"><table><tr>${heads.map((x) => `<th>${x}</th>`).join("")}</tr>${rows.join("")}</table></div>` : empty(emptyTitle, emptyHint, true);
+function labelTables(root) {
+  root.querySelectorAll(".tablewrap table").forEach((t) => { const hs = [...t.querySelectorAll("th")].map((x) => x.textContent.trim());
+    t.querySelectorAll("tr").forEach((tr) => [...tr.children].forEach((td, i) => { if (td.tagName === "TD" && hs[i]) td.dataset.l = hs[i]; })); });
+}
+
+// ---------- dropdowns: a listbox (A) for pickers, a segmented control (B) for <= 4 fixed choices (data-ui="seg"). Both are built over a hidden <select>, so page code still reads select.value and listens for change. ----------
+const TICK = `<svg class="x-tick" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+let ddUid = 0;
+let wakesNext = null;   // after "Add agent", the new agent's Set up wakes panel opens on the redrawn page
+function enhanceSelect(sel) {
+  if (sel.dataset.on) return; sel.dataset.on = "1";
+  const id = `dd${++ddUid}`, wrap = mk("div", `sel ${sel.className}`.trim()); sel.className = ""; sel.before(wrap); wrap.append(sel);
+  const opts = () => [...sel.options].map((o, i) => ({ i, label: o.textContent, sub: o.dataset.sub || "", off: o.disabled }));
+  const lbl = sel.id ? document.querySelector(`label[for="${CSS.escape(sel.id)}"]`) : null; if (lbl && !lbl.id) lbl.id = `${id}-lbl`;
+  const name = (el) => (lbl ? el.setAttribute("aria-labelledby", `${lbl.id}${el.id ? " " + el.id : ""}`) : el.setAttribute("aria-label", sel.getAttribute("aria-label") || ""));
+  const fire = () => sel.dispatchEvent(new Event("change", { bubbles: true }));
+  if (sel.dataset.ui === "seg") {
+    wrap.classList.add("segsel"); const box = mk("div", "seg"); box.setAttribute("role", "radiogroup"); name(box);
+    const bs = opts().map((o) => { const b = mk("button", "segb", o.label); b.type = "button"; b.setAttribute("role", "radio"); b.disabled = o.off; return b; });
+    const set = (i, focus, emit) => { sel.selectedIndex = i; bs.forEach((b, k) => { b.setAttribute("aria-checked", String(k === i)); b.tabIndex = k === i ? 0 : -1; }); if (focus) bs[i].focus(); if (emit) fire(); };
+    bs.forEach((b, i) => { b.onclick = () => set(i, false, true);
+      b.onkeydown = (e) => { const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]; if (!d) return; e.preventDefault(); let k = i; do k = (k + d + bs.length) % bs.length; while (bs[k].disabled && k !== i); set(k, true, true); }; });
+    box.append(...bs); wrap.append(box); sel.sync = () => set(Math.max(0, sel.selectedIndex), false, false); sel.sync(); return;
+  }
+  const trig = mk("button", "x-trig"), cur = mk("span", "x-cur"), chev = mk("span", "x-chev"), list = mk("ul", "x-panel");
+  trig.type = "button"; trig.id = `${id}-b`; trig.setAttribute("aria-haspopup", "listbox"); trig.setAttribute("aria-expanded", "false"); trig.setAttribute("aria-controls", `${id}-l`); name(trig);
+  chev.setAttribute("aria-hidden", "true"); trig.append(cur, chev); list.id = `${id}-l`; list.setAttribute("role", "listbox"); list.tabIndex = -1; list.hidden = true; if (lbl) list.setAttribute("aria-labelledby", lbl.id);
+  wrap.append(trig, list);
+  let open = false, active = 0, typed = "", typedT;
+  const optId = (i) => `${id}-o${i}`;
+  const paint = () => { const o = opts()[Math.max(0, sel.selectedIndex)]; cur.innerHTML = `<b>${esc(o?.label ?? "")}</b>${o?.sub ? `<small>${esc(o.sub)}</small>` : ""}`; trig.disabled = sel.disabled; };
+  const render = () => { list.innerHTML = opts().map((o) => `<li class="x-opt${o.i === active ? " act" : ""}" role="option" id="${optId(o.i)}" aria-selected="${o.i === sel.selectedIndex}"${o.off ? ` aria-disabled="true"` : ""} data-i="${o.i}"><span class="x-main"><b>${esc(o.label)}</b>${o.sub ? `<small>${esc(o.sub)}</small>` : ""}</span>${TICK}</li>`).join("");
+    list.setAttribute("aria-activedescendant", optId(active)); const el = list.querySelector(".act"); if (el) { if (el.offsetTop < list.scrollTop) list.scrollTop = el.offsetTop - 4; else if (el.offsetTop + el.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = el.offsetTop + el.offsetHeight - list.clientHeight + 4; } };
+  const place = () => { const r = trig.getBoundingClientRect(), room = innerHeight - r.bottom - 12, up = room < 200 && r.top > room;
+    list.style.left = `${r.left}px`; list.style.width = `${r.width}px`; list.style.maxHeight = `${Math.min(280, Math.max(120, up ? r.top - 12 : room))}px`; list.style.top = up ? "auto" : `${r.bottom + 6}px`; list.style.bottom = up ? `${innerHeight - r.top + 6}px` : "auto"; };
+  let openedAt = 0; const away = (e) => { if (e.type === "scroll" && (list.contains(e.target) || Date.now() - openedAt < 250)) return; if (e.type === "mousedown" && wrap.contains(e.target)) return; setOpen(false); };
+  const setOpen = (v) => { if (v === open) return; open = v; trig.setAttribute("aria-expanded", String(v)); list.hidden = !v;
+    if (v) { openedAt = Date.now(); active = Math.max(0, sel.selectedIndex); place(); render(); list.focus({ preventScroll: true }); addEventListener("scroll", away, true); addEventListener("resize", away); document.addEventListener("mousedown", away, true); }
+    else { removeEventListener("scroll", away, true); removeEventListener("resize", away); document.removeEventListener("mousedown", away, true); } };
+  const pick = (i) => { if (opts()[i]?.off) return; sel.selectedIndex = i; setOpen(false); paint(); trig.focus(); fire(); };
+  const move = (d, from = active) => { const os = opts(); let k = from; do k += d; while (os[k] && os[k].off); if (os[k]) { active = k; render(); } };
+  const keys = (e) => { const k = e.key;
+    if (!open) { if (["ArrowDown", "ArrowUp", "Enter", " "].includes(k)) { e.preventDefault(); setOpen(true); } return; }
+    if (k === "ArrowDown") { e.preventDefault(); move(1); } else if (k === "ArrowUp") { e.preventDefault(); move(-1); }
+    else if (k === "Home") { e.preventDefault(); move(1, -1); } else if (k === "End") { e.preventDefault(); move(-1, opts().length); }
+    else if (k === "Enter" || k === " ") { e.preventDefault(); pick(active); }
+    else if (k === "Escape") { e.preventDefault(); setOpen(false); trig.focus(); } else if (k === "Tab") setOpen(false);
+    else if (k.length === 1 && /\S/.test(k)) { typed += k.toLowerCase(); clearTimeout(typedT); typedT = setTimeout(() => (typed = ""), 600); const m = opts().find((o) => !o.off && o.label.toLowerCase().startsWith(typed)); if (m) { active = m.i; render(); } } };
+  trig.onkeydown = keys; list.onkeydown = keys; trig.onclick = () => setOpen(!open);
+  list.onmousemove = (e) => { const li = e.target.closest(".x-opt"); if (li && +li.dataset.i !== active) { list.querySelector(".act")?.classList.remove("act"); li.classList.add("act"); active = +li.dataset.i; list.setAttribute("aria-activedescendant", li.id); } };
+  list.onmousedown = (e) => e.preventDefault(); list.onclick = (e) => { const li = e.target.closest(".x-opt"); if (li) pick(+li.dataset.i); };
+  sel.sync = paint; paint();
+}
+const enhance = (root) => root.querySelectorAll("select").forEach(enhanceSelect);
+// Every titled card is a section: heading, a one-line description, the content in a well, and the main action underneath.
+function sectionize(root) {
+  root.querySelectorAll(":scope>.card").forEach((c) => {
+    const h = c.firstElementChild; if (!h || h.tagName !== "H2" || c.classList.contains("acct")) return;
+    c.classList.add("s2x"); const kids = [...c.children].slice(1), well = mk("div", "well"); let desc = null;
+    if (kids[0] && kids[0].matches("p.muted.small")) { desc = kids.shift(); desc.className = "desc"; }
+    const last = kids[kids.length - 1], acts = last && last.matches(".row") && last.querySelector("button.primary") && !last.querySelector("input,select,textarea") ? kids.pop() : null;
+    if (acts) acts.className = "acts2";
+    well.append(...kids); c.append(...[desc, kids.length ? well : null, acts].filter(Boolean));
+  });
+}
+
+// ---------- WebAuthn helpers (JSON <-> ArrayBuffer) ----------
+const b2u = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const u2b = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+function createOpts(o) {
+  return { publicKey: { ...o, challenge: u2b(o.challenge), user: { ...o.user, id: u2b(o.user.id) },
+    excludeCredentials: (o.excludeCredentials || []).map((c) => ({ ...c, id: u2b(c.id) })) } };
+}
+function getOpts(o) { return { publicKey: { ...o, challenge: u2b(o.challenge), allowCredentials: (o.allowCredentials || []).map((c) => ({ ...c, id: u2b(c.id) })) } }; }
+function credJSON(c) {
+  const r = c.response, out = { id: c.id, rawId: b2u(c.rawId), type: c.type, clientExtensionResults: c.getClientExtensionResults ? c.getClientExtensionResults() : {},
+    authenticatorAttachment: c.authenticatorAttachment || undefined, response: { clientDataJSON: b2u(r.clientDataJSON) } };
+  if (r.attestationObject) { out.response.attestationObject = b2u(r.attestationObject); out.response.transports = r.getTransports ? r.getTransports() : []; }
+  if (r.authenticatorData) { out.response.authenticatorData = b2u(r.authenticatorData); out.response.signature = b2u(r.signature); if (r.userHandle) out.response.userHandle = b2u(r.userHandle); }
+  return out;
+}
+
+// ---------- API ----------
+async function raw(method, path, body) {
+  const blob = typeof Blob !== "undefined" && body instanceof Blob;
+  const r = await fetch(`/api/owner${path}`, { method, credentials: "same-origin", headers: { "content-type": blob ? "application/octet-stream" : "application/json", "x-switchboard": "owner" },
+    body: method === "GET" ? undefined : blob ? body : JSON.stringify(body || {}) });
+  let j = {}; try { j = await r.json(); } catch {}
+  return { status: r.status, j };
+}
+async function stepup() {
+  const s = await raw("POST", "/stepup/start");
+  if (s.status !== 200) throw new Error(s.j.error_description || "step-up failed");
+  const cred = await navigator.credentials.get(getOpts(s.j.options));
+  const f = await raw("POST", "/stepup/finish", { challenge_id: s.j.challenge_id, response: credJSON(cred) });
+  if (f.status !== 200) throw new Error(f.j.error_description || "step-up failed");
+}
+async function api(method, path, body) {
+  let r = await raw(method, path, body);
+  if (r.status === 401 && r.j.error === "needs_stepup") { await stepup(); r = await raw(method, path, body); }
+  if (r.status === 401) { state.signed_in = false; render(); throw new Error("signed out"); }
+  if (r.status >= 400) throw new Error(r.j.error_description || r.j.error || `error ${r.status}`);
+  return r.j;
+}
+// A file download needs the same fresh passkey check as every other sensitive read, so it goes through fetch (not a plain link) and is saved from a blob.
+async function download(path, filename) {
+  const go = () => fetch(`/api/owner${path}`, { credentials: "same-origin", headers: { "x-switchboard": "owner" } });
+  let r = await go();
+  if (r.status === 401) { const j = await r.clone().json().catch(() => ({})); if (j.error === "needs_stepup") { await stepup(); r = await go(); } }
+  if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error_description || j.error || `error ${r.status}`); }
+  const url = URL.createObjectURL(await r.blob()), a = document.createElement("a");
+  a.href = url; a.download = filename; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+const exportStatus = (st) => !st ? "" : st.finished_at ? `<p class="small">Last export finished ${when(st.finished_at)}.</p>` : st.error ? `<div class="banner warn">The last export stopped: ${esc(st.error)}</div>` : `<p class="small">An export is running (started ${when(st.started_at)}).</p>`;
+const kb = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+const act = (fn) => async (ev) => { ev?.preventDefault?.(); const b = ev?.target?.closest?.("button"); if (b) b.disabled = true;
+  try { await fn(ev); } catch (e) { if (e.message !== "signed out") toast(e.name === "NotAllowedError" ? "Passkey cancelled." : e.message, "bad"); } finally { if (b) b.disabled = false; } };
+const brand = `<span class="brand"><span class="mark"></span><span class="bt">Switchboard</span></span>`;
+
+// ---------- screens before sign-in ----------
+// Claim (SETUP-REDESIGN.md B1): by an emailed code on your own domain, or by the setup code on a workers.dev install.
+const onWorkersDev = () => /(^|\.)workers\.dev$/i.test(location.hostname);
+const codesScreen = (codes, title, why) => {
+  app.innerHTML = `<div class="hero card">${brand}<h2>${esc(title)}</h2><p class="small">${esc(why)} Each code works once. They're shown only now: print them or keep them in a password manager.</p>
+    <div class="codes card">${codes.map(esc).join("<br>")}</div>
+    <label><input type="checkbox" id="saved"> I saved them</label><div class="row"><button class="primary" id="cont" disabled>Continue</button></div></div>`;
+  $("#saved").onchange = (e) => { $("#cont").disabled = !e.target.checked; };
+  $("#cont").onclick = () => boot();
+};
+/** Shared by claim and recovery: an emailed 6-digit code, or the link in the same mail. */
+function codeStep(sentTo, onCode) {
+  $("#step").innerHTML = `<p class="small">We sent a 6-digit code to <b>${esc(sentTo)}</b>. It works for 10 minutes. (The link in the same mail also works, on the device you open it on.)</p>
+    <label for="code">Code</label><input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" class="grow w100">
+    <div class="row mt12"><button class="primary" id="vgo">Continue</button></div>`;
+  $("#code").focus();
+  $("#vgo").onclick = act(async () => onCode($("#code").value.trim()));
+}
+async function finishClaimWith(v) {
+  const cred = await navigator.credentials.create(createOpts(v.options));
+  const f = await raw("POST", "/claim/email/finish", { ticket: v.ticket, challenge_id: v.challenge_id, response: credJSON(cred), label: "first passkey" });
+  if (f.status !== 200) throw new Error(f.j.error_description || "passkey not accepted");
+  history.replaceState(null, "", "/"); boot();
+}
+function claimScreen() {
+  const ec = state.email_claim || {}, code = !!state.setup_code;
+  const domainGuide = `<details ${ec.available ? "" : "open"}><summary class="small">How to use your own domain</summary><ol class="steps small">
+      <li>In Cloudflare, open this Worker → Settings → Domains &amp; Routes → Add → Custom domain, and pick an address on your domain (for example <span class="mono">switchboard.yourdomain.com</span>).</li>
+      <li>Open Email Routing for that domain and turn it on (Cloudflare adds the DNS records).</li>
+      <li>In Email Routing → Destination addresses, add your own email and click the link Cloudflare mails you.</li>
+      <li>Open your switchboard on the new address and claim it there.</li></ol>
+      <p class="muted small">Do this before claiming: your passkey and every app connection are tied to the address, so moving later means doing them again.</p></details>`;
+  app.innerHTML = `<div class="hero card">${brand}<h2>Claim this switchboard</h2>
+    ${ec.available ? `<p class="muted small">Enter the email you typed when you deployed. We'll send a code there, then you create a passkey (Face ID, Touch ID or a security key). The code only ever goes to that address, so nobody else can claim this.</p>
+      <div id="step"><label for="em">Your email</label><input id="em" type="email" autocomplete="email" class="grow w100">
+      <div class="row mt12"><button class="primary" id="go">Send me a code</button></div></div>`
+    : onWorkersDev() ? `<div class="banner warn"><b>This switchboard is on a workers.dev address.</b> Email sign-in and agent email need your own domain on Cloudflare.${code ? " You can still claim it with the setup code below, and move to your domain later (you'll redo your passkey and app connections)." : ""}</div>`
+    : ec.why === "no_owner_email" ? `<div class="banner warn"><b>No owner email is set.</b> In Cloudflare open Workers &amp; Pages, this Worker, Settings, Variables and Secrets, and add a secret named <span class="mono">OWNER_EMAIL</span> with your email address. Then reload this page.</div>`
+    : `<div class="banner warn"><b>Email sign-in isn't available here</b> (this Worker has no email binding).</div>`}
+    ${domainGuide}
+    ${code ? `<details ${ec.available ? "" : "open"}><summary class="small">Use a setup code instead</summary>
+      <p class="muted small">The setup code is the Worker secret <span class="mono">SETUP_SECRET</span>. It stops working once this switchboard is claimed.</p>
+      <label for="sec">Setup code</label><input id="sec" type="password" autocomplete="off" class="grow w100">
+      <div class="row mt12"><button id="sgo">Create my passkey</button></div></details>`
+    : ec.available ? "" : `<p class="small">To claim without a domain, add a Worker secret named <span class="mono">SETUP_SECRET</span> (20 or more random characters): Cloudflare → Workers &amp; Pages → this Worker → Settings → Variables and Secrets. Then reload this page.</p>`}
+    <div id="out"></div></div>`;
+  if ($("#go")) $("#go").onclick = act(async () => {
+    const s = await raw("POST", "/claim/email/start", { email: $("#em").value.trim() });
+    if (s.status !== 200) throw new Error(s.j.error_description || "couldn't send");
+    codeStep(s.j.sent_to, async (c) => {
+      const v = await raw("POST", "/claim/email/verify", { id: s.j.id, code: c });
+      if (v.status !== 200) throw new Error(v.j.error_description || "not accepted");
+      await finishClaimWith(v.j);
+    });
+  });
+  if ($("#sgo")) $("#sgo").onclick = act(async () => {
+    const s = await raw("POST", "/claim/start", { secret: $("#sec").value });
+    if (s.status !== 200) throw new Error(s.j.error_description || "couldn't start");
+    const cred = await navigator.credentials.create(createOpts(s.j.options));
+    const f = await raw("POST", "/claim/finish", { challenge_id: s.j.challenge_id, response: credJSON(cred), label: "first passkey" });
+    if (f.status !== 200) throw new Error(f.j.error_description || "passkey not accepted");
+    codesScreen(f.j.recovery_codes, "Save your recovery codes", "This switchboard has no recovery email yet, so these codes are how you get back in if you lose every passkey.");
+  });
+}
+/** Opened from the link in a claim mail: verify it, then create the passkey on this device. */
+function claimLinkScreen(link) {
+  app.innerHTML = `<div class="hero card">${brand}<h2>Claim this switchboard</h2><p class="small">Your email is confirmed. Create your passkey on this device.</p>
+    <div class="row"><button class="primary" id="go">Create my passkey</button></div></div>`;
+  $("#go").onclick = act(async () => {
+    const v = await raw("POST", "/claim/email/verify", { link });
+    if (v.status !== 200) throw new Error(v.j.error_description || "this link expired; start again from the claim page");
+    await finishClaimWith(v.j);
+  });
+}
+function signinScreen() {
+  const w = state.recovery_waiting;
+  if (w && w.status === "open") return recoveryWaitScreen(w);
+  app.innerHTML = `<div class="hero card">${brand}<h2>Sign in</h2><p class="muted small">Use your passkey.</p>
+    <div class="row"><button class="primary" id="go">Sign in with passkey</button></div>
+    <h3>Lost every passkey?</h3>
+    ${state.email_recovery ? `<p class="muted small">We'll email your recovery address. For your safety, recovery then waits 24 hours, and you're told by email; signing in with a passkey cancels it.</p>
+      <div id="step"><div class="row"><button id="rmail">Recover by email</button></div></div>` : `<p class="muted small">No recovery email is set on this switchboard.</p>`}
+    <details ${state.email_recovery ? "" : "open"}><summary class="small">Use a backup code (instant)</summary>
+      <div class="row"><input id="code" placeholder="Backup code" class="grow" autocomplete="off"><button id="rec">Use code</button></div></details></div>`;
+  $("#go").onclick = act(async () => {
+    const s = await raw("POST", "/login/start");
+    if (s.status !== 200) throw new Error(s.j.error_description || "couldn't start");
+    const cred = await navigator.credentials.get(getOpts(s.j.options));
+    const f = await raw("POST", "/login/finish", { challenge_id: s.j.challenge_id, response: credJSON(cred) });
+    if (f.status !== 200) throw new Error(f.j.error_description || "not accepted");
+    if (f.j.recoveries_cancelled) toast("A waiting recovery was cancelled because you signed in");
+    boot();
+  });
+  if ($("#rmail")) $("#rmail").onclick = act(async () => {
+    const s = await raw("POST", "/recover/email/start");
+    if (s.status !== 200) throw new Error(s.j.error_description || "couldn't send");
+    codeStep(s.j.sent_to, async (c) => {
+      const v = await raw("POST", "/recover/email/verify", { id: s.j.id, code: c });
+      if (v.status !== 200) throw new Error(v.j.error_description || "not accepted");
+      boot();
+    });
+  });
+  $("#rec").onclick = act(async () => {
+    const r = await raw("POST", "/recover", { code: $("#code").value });
+    if (r.status !== 200) throw new Error(r.j.error_description || "not accepted");
+    recoveryScreen();
+  });
+}
+/** A recovery by email is waiting in this browser: show when it completes, and finish it once it may. */
+function recoveryWaitScreen(w) {
+  app.innerHTML = `<div class="hero card">${brand}<h2>Recovery requested</h2>
+    ${w.ready ? `<p>The wait is over. Add a new passkey on this device.</p><div class="row"><button class="primary" id="fin">Continue</button></div>`
+    : `<p>For your safety, recovery completes on <b>${esc(when(w.completes_at))}</b>. Come back to this page in this browser then.</p>
+       <p class="muted small">We emailed your recovery address with a link to cancel. Signing in with any passkey also cancels it.</p>`}
+    <div class="row mt12"><button id="pk">I found a passkey: sign in</button></div></div>`;
+  if ($("#fin")) $("#fin").onclick = act(async () => {
+    const r = await raw("POST", "/recover/email/complete");
+    if (r.status !== 200) throw new Error(r.j.error_description || "not accepted");
+    state.recovery = true; recoveryScreen();
+  });
+  $("#pk").onclick = () => { state.recovery_waiting = null; signinScreen(); };
+}
+/** From a claim or recovery mail (?claim=, ?recover=) or a notice's Cancel link (?cancel_recovery=). */
+async function linkScreen(kind, token) {
+  if (kind === "claim") return claimLinkScreen(token);
+  if (kind === "recover") {
+    const v = await raw("POST", "/recover/email/verify", { link: token });
+    history.replaceState(null, "", "/");
+    if (v.status !== 200) { app.innerHTML = `<div class="hero card">${brand}<h2>This link didn't work</h2><p class="muted">${esc(v.j.error_description || "")}</p><a class="btn" href="/">Back</a></div>`; return; }
+    return boot();
+  }
+  app.innerHTML = `<div class="hero card">${brand}<h2>Cancel the recovery?</h2><p class="small">Someone asked to recover this switchboard. If it wasn't you, cancel it. Cancelling changes nothing else.</p>
+    <div class="row"><button class="primary" id="cx">Cancel the recovery</button><a class="btn" href="/">Leave it</a></div></div>`;
+  $("#cx").onclick = act(async () => {
+    const r = await raw("POST", "/recover/cancel", { token });
+    history.replaceState(null, "", "/");
+    app.innerHTML = `<div class="hero card">${brand}<h2>${r.status === 200 ? "Recovery cancelled" : "Nothing to cancel"}</h2><p class="muted">${r.status === 200 ? "Nothing else changed. If you didn't ask for it, someone has your email: change its password." : esc(r.j.error_description || "")}</p><a class="btn" href="/">Done</a></div>`;
+  });
+}
+function recoveryScreen() {
+  app.innerHTML = `<div class="hero card">${brand}<h2>Add a new passkey</h2><p class="small">You're recovering this switchboard. This session can only add a passkey, and it lasts 15 minutes. Afterwards, check Settings → Passkeys and remove any you don't recognise.</p>
+    <div class="row"><button class="primary" id="add">Create passkey</button></div></div>`;
+  $("#add").onclick = act(async () => { await addPasskey("replacement passkey"); location.hash = "#settings"; boot(); });
+}
+async function addPasskey(label) {
+  const s = await api("POST", "/passkeys/start");
+  const cred = await navigator.credentials.create(createOpts(s.options));
+  await api("POST", "/passkeys/finish", { challenge_id: s.challenge_id, response: credJSON(cred), label });
+  toast("Passkey added");
+}
+
+// ---------- consent (an app asked to connect: /?authorize=<id>) ----------
+async function consentScreen(pendingId) {
+  const p = await api("GET", "/oauth/pending");
+  const req = p.pending.find((x) => x.id === pendingId);
+  if (!req) { app.innerHTML = `<div class="hero card">${brand}<h2>Nothing to approve</h2><p class="muted">This request expired or was already used. Start the connection again from the app.</p><a class="btn" href="/">Dashboard</a></div>`; return; }
+  // The account and its limit come from the connector URL the app itself asked for; the page shows them and offers no choice.
+  const as = req.account_id ? `${who(req.account_name, req.account_id)}${req.cap ? `, limited to ${esc(req.cap_name)}` : ""}` : "";
+  app.innerHTML = `<div class="hero card">${brand}<h2>Connect an app</h2>
+    <p><b>${esc(req.client_name)}</b> ${req.kind === "native" ? `<span class="chip lvl-1">an app on your computer</span>` : ""} wants to connect.<br>
+      ${req.metadata_host ? `<span class="muted small">App information from <span class="mono">${esc(req.metadata_host)}</span>.</span><br>` : ""}
+      <span class="muted small">${req.kind === "native" ? "Only approve this if you just started it from a program on your own computer." : `It will be sent back to <span class="mono">${esc(req.redirect_host)}</span>.`}</span></p>
+    ${!req.account_id ? `<div class="banner bad">This app did not say which connector it is connecting to, so it can't be approved. Add the connector with its full URL (<span class="mono">…/api/mcp/&lt;account&gt;</span>) and try again.</div><div class="row"><button id="no">Deny</button></div>`
+    : !req.connect_open ? `<p>Grant access as <b>${as}</b></p><div class="banner warn">No Connect is open for ${as} (it lasts 30 minutes). If you just added this connector in <b>${esc(req.client_name)}</b>, reopen it here. If you did not expect this, deny.</div><div class="row"><button class="primary" id="reopen">Reopen Connect for ${esc(req.account_name || req.account_id)}</button><button id="no">Deny</button></div>`
+    : `<p>Grant access as <b>${as}</b></p><p class="muted small">This is the connector URL the app was given. It can't be changed here: if it's wrong, deny and add the right URL in the app.</p>
+      <div class="row"><button class="primary" id="ok">Approve with passkey</button><button id="no">Deny</button></div>`}</div>`;
+  if ($("#ok")) $("#ok").onclick = act(async () => { const r = await api("POST", "/oauth/approve", { pending: pendingId }); location.href = r.redirectTo; });
+  if ($("#reopen")) $("#reopen").onclick = act(async () => { await api("POST", "/connect", { account: req.account_id, cap: req.cap || null }); consentScreen(pendingId); });
+  $("#no").onclick = act(async () => { const r = await api("POST", "/oauth/deny", { pending: pendingId }); location.href = r.redirectTo; });
+}
+
+// ---------- the signed-in dashboard ----------
+// [id, nav label, page subtitle]
+const TABS = [["home", "Home", "What needs you, and how things stand."], ["graph", "Graph", "Notes coloured by folder, linked by [[links]]. Drag the slider to replay history."],
+  ["accounts", "Accounts", "The AI apps connected to your switchboard, and what each may do."], ["tasks", "Tasks", "Work your agents hand to each other, and the limits on it."],
+  ["approvals", "Approvals", "Apps asking to connect, blocked actions, and quarantined mail."], ["threads", "Threads", "Conversations between your agents."],
+  ["docs", "Docs", "Files your agents can read."], ["mail", "Mail", "Agent email addresses and where outside mail goes."],
+  ["activity", "Activity", "Everything agents and you did, newest first."], ["settings", "Settings", "Passkeys, updates and sign-out."]];
+let stopView = () => {};   // a page with timers or listeners (the graph) sets this; the next render calls it
+function shell(tab, body) {
+  const badge = (k) => { const n = { approvals: (overview.approvals || 0) + (overview.oauth_pending || 0) + (overview.quarantine || 0), home: (overview.warnings || 0) + (overview.alerts || 0) }[k]; return n ? `<span class="n">${n}</span>` : ""; };
+  const [, title, sub] = TABS.find((t) => t[0] === tab) || TABS[0];
+  app.innerHTML = `<header class="top"><a class="brand" href="#home" aria-label="Switchboard home"><span class="mark"></span><span class="bt">Switchboard</span></a>
+    <nav aria-label="Pages">${TABS.map(([k, n]) => `<a href="#${k}" class="${k === tab ? "on" : ""}"${k === tab ? ` aria-current="page"` : ""}>${n}${badge(k)}</a>`).join("")}</nav></header>
+    <div id="view">${overview.recovery_completes_at ? `<div class="banner bad" role="alert"><b>Someone asked to recover this switchboard.</b> It completes ${esc(when(overview.recovery_completes_at))} unless you cancel it. If it wasn't you, cancel now. <button class="small" id="cxrec">Cancel recovery</button></div>` : ""}
+    ${overview.owner_email_set === false && tab === "home" ? `<div class="banner warn"><b>Add a recovery email.</b> If you lose every passkey, it's how you get back in (after a 24-hour safety wait). <a href="#settings">Add it in Settings</a></div>` : ""}
+    ${overview.legacy_id_note && ["home", "accounts", "mail"].includes(tab) ? `<div class="banner ok" id="legacynote"><b>Agent ids now include the app</b>, for example <span class="mono">main.personal.claude</span>. Copies you already made outside this dashboard (a standing instruction you already sent, Claude's routine prompt, saved email addresses) use the old form, and they still work. New prompts and addresses use the new form. <button id="legacyok" class="small">Got it</button></div>` : ""}
+    ${overview.tasks_paused ? `<div class="banner warn"><b>All tasks are paused.</b> Agents can't create or claim tasks. ${tab === "tasks" ? "Use Resume all tasks below." : '<a href="#tasks">Resume in Tasks</a>'}</div>` : ""}
+    <div class="page-head"><h1>${esc(title)}</h1><p>${esc(sub)}</p></div><div id="vb">${body}</div></div>`;
+  const on = app.querySelector("nav a.on"); if (on) on.scrollIntoView({ block: "nearest", inline: "nearest" });
+  if ($("#legacyok")) $("#legacyok").onclick = act(async () => { await api("POST", "/notices/legacy-ids/dismiss"); render(); });
+  if ($("#cxrec")) $("#cxrec").onclick = act(async () => { await api("POST", "/recovery/cancel"); toast("Recovery cancelled"); render(); });
+}
+let gen = 0;
+async function render() {
+  stopView(); stopView = () => {}; const my = ++gen;
+  const q = new URLSearchParams(location.search), link = ["claim", "recover", "cancel_recovery"].find((k) => q.get(k));
+  if (link) return linkScreen(link, q.get(link));
+  if (!state.claimed) return claimScreen();
+  if (!state.signed_in) return state.recovery ? recoveryScreen() : signinScreen();
+  const pend = new URLSearchParams(location.search).get("authorize");
+  if (pend) return consentScreen(pend);
+  overview = await api("GET", "/overview").catch(() => ({}));
+  if (my !== gen) return;
+  const tab = (location.hash || "#home").slice(1).split("/")[0];
+  const view = VIEWS[tab] ? tab : "home";
+  shell(view, skel());
+  try { await VIEWS[view](); } catch (e) {
+    if (my !== gen || e.message === "signed out") return;
+    $("#vb").innerHTML = `<div class="errbox" role="alert"><div><b>Couldn't load this page</b><span>${esc(e.message)}</span></div><button class="small" id="retry">Try again</button></div>`;
+    $("#retry").onclick = () => render();
+  }
+}
+const V = (html) => { const vb = $("#vb"); if (!vb) return; vb.innerHTML = html; sectionize(vb); labelTables(vb); enhance(vb); };
+
+// ---------- Home: the setup checklist and "Get help from your AI" (SETUP-REDESIGN.md B6) ----------
+const SETUP_STEPS = [["backup_codes", "Backup codes", "#settings", "choose Make backup codes in Settings and save them somewhere safe", true], ["account", "First account", "#accounts", "add an account for your AI app", true],
+  ["connected", "Connected", "#accounts", "press Connect on the account and add the connector in the app", true], ["first_thread", "First thread", "#threads", 'in the app, say "open thread hello", then "post: it works"', true],
+  ["wakes", "Wakes (optional)", "#accounts", "let other agents start this one: Set up wakes on the account", false], ["mail", "Agent mail (optional)", "#mail", "give your agents email addresses on the Mail page", false],
+  ["notify", "Notifications (optional)", "#accounts", "tell the app that wakes by email how to handle Switchboard notifications: Set up wakes, send it the standing instruction once", false]];
+const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+const lsSet = (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} };
+const HELP_RULES = "Walk me through it one step at a time, waiting for me to say done. Don't ask me for passwords, codes or tokens: I type those into the Switchboard page myself.";
+// A prompt for one step on one account (the Connect or Set up wakes panel), pointing at the setup guide's matching section.
+function stepPrompt(kind, a, connectorUrl) {
+  const connect = kind === "connect";
+  return `I'm setting up Switchboard, my own hub for my AI apps, at ${location.origin}. Read its setup guide at ${location.origin}/setup/v1.md and help me with just one step: ${connect ? `connecting` : `setting up wakes for`} my account "${a.display_name}" (${a.app}, label ${a.label}), which is section "${connect ? "5. Connect the app" : "6. Wakes (optional): let other agents start this one"}" of the guide. `
+    + `${connect ? `The Connect panel for that account is open on my Switchboard page and shows the connector URL${connectorUrl ? ` (${connectorUrl})` : ""} and the steps to follow in ${a.app}.` : `The Set up wakes panel for that account is open on my Switchboard page and shows the prompt to use and the fields to fill in.`} ${HELP_RULES}`;
+}
+const helpLink = () => `<button type="button" class="linkbtn" data-help>Get help from your AI</button>`;
+function helpPrompt(left) {
+  const todo = left.map(([, name, , how], i) => `(${i + 1}) ${name.replace(" (optional)", "")}: ${how}`).join("; ");
+  return `I'm setting up Switchboard, my own hub for my AI apps, at ${location.origin}. Read its setup guide at ${location.origin}/setup/v1.md and walk me through ${left.length ? `these remaining steps, one at a time, waiting for me to say done: ${todo}.` : "anything I ask about."} Don't ask me for passwords, codes or tokens: I type those into the Switchboard page myself.`;
+}
+function setupCard() {
+  const st = overview.setup; if (!st) return "";
+  const steps = SETUP_STEPS.filter(([k]) => st[k] !== null);   // a step whose flag is null does not apply (no app wakes by email)
+  const required = steps.filter((x) => x[4]), left = steps.filter(([k]) => !st[k]);
+  const complete = required.every(([k]) => st[k]) && lsGet("sb.setup") !== "show";
+  queueMicrotask(() => {
+    if ($("#hideset")) $("#hideset").onclick = () => { lsSet("sb.setup", null); render(); };
+    if ($("#helpcopy")) $("#helpcopy").onclick = () => navigator.clipboard.writeText(helpPrompt(left)).then(() => toast("Copied: paste it into your AI"));
+    if ($("#helpfull")) $("#helpfull").onclick = act(async () => {
+      const g = await fetch("/setup/v1.md").then((r) => r.text());
+      await navigator.clipboard.writeText(`${helpPrompt(left).replace(/Read its setup guide at \S+ and/, "Use its setup guide, below, and")}\n\n---\n${g}`); toast("Copied with the guide");
+    });
+  });
+  const help = `<p class="small muted">Paste this into Claude, ChatGPT, Muse or any assistant: it reads this switchboard's setup guide and ${left.length ? "walks you through what's left" : "answers questions about it"}. The dashboard itself explains each step too.</p>
+    <pre class="prewrap small">${esc(helpPrompt(left))}</pre>
+    <div class="row"><button class="primary" id="helpcopy">Copy</button><button id="helpfull">Copy with the guide included</button>${lsGet("sb.setup") === "show" ? `<button id="hideset">Hide</button>` : ""}</div>
+    <p class="small muted">"With the guide included" is for assistants that can't open links.</p>`;
+  // Once setup is done the checklist goes away, but help stays one click away.
+  if (complete) return `<details class="card helpd"><summary>Get help from your AI</summary>${help}</details>`;
+  return `<div class="card"><h2>Setup</h2><ol class="steps check">${steps.map(([k, name, href, how]) => `<li class="${st[k] ? "done" : ""}"><span class="tick" aria-label="${st[k] ? "done" : "to do"}">${st[k] ? "✓" : ""}</span> <b>${esc(name)}</b>${st[k] ? "" : `: <a href="${href}">${esc(how)}</a>`}</li>`).join("")}</ol>
+    <h3>Get help from your AI</h3>${help}</div>`;
+}
+
+// ---------- Warnings: acknowledge one or all, show the acknowledged, and say why in plain words ----------
+const nTools = (t) => (Array.isArray(t) ? t.length : Number(t) || 0), plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+function whyLine(why) {
+  if (!why || !why.codes || !why.codes.length) return "";
+  const parts = why.codes.map((c) => {
+    if (c === "other_connectors") { const oc = (why.other_connectors || []).map((x) => `${x.server} (${plural(nTools(x.tools), "tool")})`).join(", ");
+      return `This run was limited to its own Switchboard connector, but the agent also reported tools from ${oc || "other connectors"}. A limited run should have no others.`; }
+    if (c === "no_tools_reported") return "The agent didn't say which tools it had, so the switchboard can't tell whether it kept only its limited connector.";
+    if (c === "none_of_ours") return "None of the tools the agent reported belong to this switchboard.";
+    if (c === "wrong_connector") return `It used Switchboard through ${why.connector_used ? `the ${esc(why.connector_used)} connector` : "a different connector"}${why.connector_expected ? `, not the ${esc(why.connector_expected)} connector it should use` : ""}.`;
+    if (c === "no_checkin") return "The agent was woken but never checked in, so there is no record of what it did.";
+    return "";
+  }).filter(Boolean);
+  return parts.length ? `<div class="why small"><b>Why:</b> ${parts.join(" ")}</div>` : "";
+}
+function warningsBody(w, showAck) {
+  const items = [...w.alerts.map((a) => ({ id: a.id, ack: a.acknowledged, at: a.at, head: esc(a.subject), body: `<span class="small">${esc(a.text)}</span>`, why: "" })),
+    ...w.runs.map((r) => ({ id: r.id, ack: r.acknowledged, at: r.at, head: esc(r.kind === "no_checkin" ? "A woken run never checked in" : r.kind === "outside_run" ? "A limited agent called outside a run" : "Run check-in warning"),
+      body: `${r.agent ? `<span class="small">${who(r.agent_name, r.agent)}${r.account_name && r.account_name !== r.agent_name ? ` · ${esc(r.account_name)}` : ""} · </span>` : ""}<span class="small">run ${esc(r.run_id || "")}</span><br><span class="small">${esc(r.message || "")}</span>`, why: whyLine(r.why) }))].sort((x, y) => (y.at || 0) - (x.at || 0));
+  const open = items.filter((x) => !x.ack).length;
+  const bar = `<div class="wbar"><span class="small muted">${open ? `${plural(open, "warning")} to look at` : "Nothing to look at"}</span><span class="grow"></span>
+    <label class="sw"><span>Show acknowledged</span><input type="checkbox" role="switch" id="wshow" ${showAck ? "checked" : ""}></label>${open ? `<button class="small" id="wackall">Acknowledge all</button>` : ""}</div>`;
+  if (!items.length) return `${bar}${empty("No warnings.", showAck ? "Nothing has been raised yet." : "Alerts and woken runs that never checked in show up here. Acknowledged ones are hidden.", true)}`;
+  return bar + items.map((x) => `<div class="banner warn witem${x.ack ? " acked" : ""}"><div class="whead"><b>${x.head}</b>${x.ack ? `<span class="chip">acknowledged</span>` : ""}<span class="grow"></span>
+      ${x.ack ? "" : `<button class="small" data-wack="${esc(x.id)}">Acknowledge</button>`}</div>${x.body}<br><span class="small muted">${when(x.at)}</span>${x.why}</div>`).join("")
+    + `<p class="small muted">Acknowledging hides a warning here and from the counts. It stays in Activity. This is a check, not a proof.</p>`;
+}
+function wireWarnings() {
+  const done = (n) => { toast(n === 1 ? "Warning acknowledged" : `${n} warnings acknowledged`); render(); };
+  document.querySelectorAll("[data-wack]").forEach((b) => (b.onclick = act(async () => { const r = await api("POST", "/warnings/ack", { id: b.dataset.wack }); done(r.acknowledged ?? 1); })));
+  if ($("#wackall")) $("#wackall").onclick = act(async () => { const r = await api("POST", "/warnings/ack", { all: true }); done(r.acknowledged ?? 0); });
+  $("#wshow").onchange = () => { lsSet("sb.warnings.acked", $("#wshow").checked ? "1" : null); render(); };
+}
+
+const VIEWS = {
+  async home() {
+    const showAck = lsGet("sb.warnings.acked") === "1", w = await api("GET", `/warnings${showAck ? "?all=1" : ""}`), waiting = (overview.approvals || 0) + (overview.oauth_pending || 0);
+    const tile = (k, v, href, warn) => `<a class="tile${warn ? " warn" : ""}" href="${href}"><div class="k">${k}</div><div class="v">${v ?? "–"}</div></a>`;
+    V(`${setupCard()}<div class="tiles">${tile("Accounts", overview.accounts, "#accounts")}${tile("Open tasks", overview.tasks_open, "#tasks")}
+        ${tile("Waiting for you", waiting, "#approvals", waiting > 0)}${tile("Quarantined mail", overview.quarantine, "#approvals", overview.quarantine > 0)}</div>
+      <div class="card"><h2>Warnings</h2>${warningsBody(w, showAck)}</div>`);
+    wireWarnings(showAck);
+  },
+
+  async accounts() {
+    const d = await api("GET", "/accounts");
+    const STATUS_WORDS = { verified: "", "partly-verified": "works; some steps not re-checked", "verified-for-owner": "works; some steps not re-checked", experimental: "experimental: may not work", generic: "any MCP app" };
+    const presetOpts = d.presets.map((p) => `<option value="${esc(p.id)}"${STATUS_WORDS[p.status] ? ` data-sub="${esc(STATUS_WORDS[p.status])}"` : ""}>${esc(p.name)}</option>`).join("");
+    const TRUST_LINE = { 1: "Reads what's shared and does tasks it's given; writes nothing.", 2: "Reads and writes notes and threads, wakes other agents.", 3: "Everything an agent can do here, including private docs." };
+    const cap1 = (w) => w[0].toUpperCase() + w.slice(1);
+    const pencil = (kind, id, name) => `<button type="button" class="pencil" data-rename="${kind}" data-id="${esc(id)}" aria-label="Rename ${esc(name)}" title="Rename">✎</button>`;
+    // Three-level choice as one segmented control (a dropdown for three words hides the answer); levels above `max` are disabled.
+    const seg3 = (attr, id, cur, label, max = 3) => `<div class="seg big" role="group" aria-label="${esc(label)}">${[1, 2, 3].map((n) => `<button type="button" class="segb${n === cur ? " on" : ""}" ${attr}="${esc(id)}" data-v="${n}" aria-pressed="${n === cur}"${n > max ? ` disabled title="Not allowed: its ceiling is ${LV[max]}"` : ""}>${cap1(LV[n])}</button>`).join("")}</div>`;
+    // One card per account. Identity, then Trust, then one obvious action (Connect until it is connected), the secondary ones grouped, Advanced collapsed.
+    const mainAgentId = (a) => d.agents.find((g) => g.account_id === a.id && g.name === "main")?.id ?? "";   // the account's own agent: {name}.{label}.{provider} (D-25)
+    // An agent is routing only (D-26): its address, wakes and role. It acts at the account's trust. Retired agents stay listed: ids are for ever.
+    const agentRow = (a, g) => `<div class="agr"><div class="rn"><span>${esc(g.display_name)} ${pencil("agent", g.id, g.display_name)} <span class="idtag">${esc(g.id)}</span></span>${g.status === "retired" ? `<span class="chip">retired</span>` : `<span class="agb">${g.name === "main" ? "" : `<button type="button" class="small ghost" data-agwakes="${esc(g.id)}">Wakes</button>`}<button type="button" class="small ghost" data-role="${esc(g.id)}">${g.role ? "Edit role" : "Add role"}</button>${g.name === "main" ? "" : `<button type="button" class="small ghost" data-retire="${esc(g.id)}">Retire</button>`}</span>`}</div>${g.role ? `<div class="muted">${esc(g.role)}</div>` : ""}<div data-rolebox="${esc(g.id)}"></div></div>`;
+    const acctCard = (a) => { const agents = d.agents.filter((g) => g.account_id === a.id), wakes = d.wakes.filter((w) => agents.some((g) => g.id === w.agent_id)), conns = d.grants.filter((g) => g.account_id === a.id).length, paused = a.status !== "active";
+      return `<div class="card acct" id="acct-${esc(a.id)}"><div class="ah"><h3><span class="rn">${esc(a.display_name)} ${pencil("account", a.id, a.display_name)}</span><span class="sub">${esc(a.app)} · ${esc(a.label)}</span></h3>
+          <div class="chips">${paused ? `<span class="chip warn">${esc(a.status)}</span>` : ""}${conns ? `<span class="chip ok">${conns === 1 ? "connected" : `${conns} connections`}</span>` : `<span class="chip">not connected yet</span>`}${wakes.length ? `<span class="chip">${wakes.length} wake${wakes.length > 1 ? "s" : ""}</span>` : ""}</div></div>
+        <div class="field"><span class="fl">${tip("Trust", "How much this app may do. Raising it asks you to confirm.")}</span>${seg3("data-trust-of", a.id, a.trust, "Trust", a.max_trust)}<span class="small muted">${esc(TRUST_LINE[a.trust])}</span></div>
+        <div class="field"><span class="fl">${agents.length > 1 ? "Agents" : "Agent"}</span><div class="small agl">${agents.map((g) => agentRow(a, g)).join("")}</div></div>
+        <div class="field"><span class="fl">${tip("Wake", GLOSS[4][1])}</span><span class="small">${wakes.length ? `${wakes.length} set up` : "none yet"} <span class="muted">· mailbox</span> ${a.mailbox ? `<span class="mono">${esc(a.mailbox)}</span>` : `<span class="muted">none</span>`}</span></div>
+        <div class="acts"><button class="${conns ? "" : "primary"}" data-connect="${esc(a.id)}">Connect</button><button data-wakes="${esc(a.id)}" title="${esc(GLOSS[4][1])}">Set up wakes</button>${a.can_add_agent ? `<button data-addagent="${esc(a.id)}" title="Another address and wake in this account, with its own role">Add agent</button>` : ""}<span class="sp"></span>
+          <button class="ghost${paused ? " primary" : ""}" data-status="${esc(a.id)}" data-to="${paused ? "active" : "paused"}">${paused ? "Resume" : "Pause"}</button></div>
+        <div id="out-${esc(a.id)}"></div>
+        <details class="adv"><summary class="small">Advanced</summary>
+          <div class="arow"><div class="al"><b>Highest trust it can have</b><span>Trust can't be set above this, so a mis-click can't raise this app too far.</span></div>${seg3("data-max", a.id, a.max_trust, "Highest trust it can have")}</div>
+          <div class="arow"><div class="al"><b>Its writes count as at most</b><span>Everything this app writes is treated as this level or lower, so other agents read it with that much caution.</span></div>${seg3("data-stamp", a.id, a.stamp_max, "Its writes count as at most")}</div>
+          <div class="arow"><div class="al"><b>Runs on your own computer</b><span>Tasks marked "use free compute first" go to it before apps you pay for.</span></div><label class="sw" aria-label="Runs on your own computer"><input type="checkbox" role="switch" data-cost="${esc(a.id)}" ${a.cost === "free" ? "checked" : ""}></label></div>
+          <p class="small muted">Id <span class="mono">${esc(a.id)}</span> · agent <span class="mono">${esc(mainAgentId(a))}</span></p></details></div>`; };
+    V(`${d.accounts.length ? d.accounts.map(acctCard).join("") : `<div class="card">${empty("No accounts yet.", "Add one below, then choose Connect to link the app to it.")}</div>`}
+      <div class="card"><h2>Add an account</h2>
+        <p class="muted small">A preset fills in the connection steps for a common AI app. It never changes what the switchboard allows.</p>
+        <div class="stp"><span class="num">1</span><div class="sb"><label class="sh" for="prov">App</label><select id="prov" class="w100">${presetOpts}</select><div id="presetinfo"></div>
+          <div id="otherf" hidden>
+            <label for="oname">App name</label><input id="oname" placeholder="for example Cursor" class="w100">
+            <div class="fieldset"><span class="fl">How it connects</span><div class="pills"><label class="pill"><input type="radio" name="oconn" value="remote" checked>It adds a server by URL and signs in</label><label class="pill"><input type="radio" name="oconn" value="local">It's a program on this computer</label></div></div>
+            <label for="owake">How it's ${tip("woken", GLOSS[4][1])}</label><select id="owake" class="w100"><option value="none">Not woken: it checks in or pulls tasks itself</option><option value="email">Email to its own mailbox (needs outside mail)</option><option value="webhook">Webhook: a URL that starts a run</option></select>
+            <label class="cb" id="ocapl" hidden><input type="checkbox" id="ocap">I can choose which connectors each of its runs uses (lets lower-trust agents wake it safely)</label>
+          </div></div></div>
+        <div class="stp"><span class="num">2</span><div class="sb"><label class="sh" for="label">Label</label><p class="sd">A short word for this login. It is part of its agent id and mail address (main.<i>label</i>.<i>app</i>@…), so it only has to be different from your other accounts <i>of the same app</i>: two apps can both have "personal".</p>
+          <input id="label" class="w100" autocomplete="off"><div class="pills mt8" id="chips">${["personal", "work", "school", "main", "backup"].map((l) => `<button type="button" class="pill" data-chip="${l}">${l}</button>`).join("")}</div></div></div>
+        <div class="stp"><span class="num">3</span><div class="sb"><div class="sh" id="mainq">Is this your main assistant?</div><p class="sd">It only changes which trust level we suggest next.</p>
+          <div class="pills" role="radiogroup" aria-labelledby="mainq"><label class="pill"><input type="radio" name="main" value="yes">Yes</label><label class="pill"><input type="radio" name="main" value="no">No</label></div></div></div>
+        <div class="stp"><span class="num">4</span><div class="sb"><div class="sh" id="trustq">${tip("Trust", "How much this app may do. You can change it later.")}: what may it do?</div><div id="trustopts" role="radiogroup" aria-labelledby="trustq"></div></div></div>
+        <div class="row"><button class="primary" id="add" disabled>Add account</button></div></div>
+      <div class="card"><h2>Connections</h2>${table(["Account", "App", "Connector", "Last used", ""], d.grants.map((g) => `<tr><td>${who(g.account_name, d.accounts.find((a) => a.id === g.account_id)?.label ?? g.account_id)}</td><td>${esc(g.client_name || "")}${g.legacy ? ' <span class="chip">imported</span>' : ""}</td><td>${g.cap ? `limited to ${LV[g.cap]}` : "full"}</td><td class="small">${when(g.last_used_at)}</td>
+          <td><button class="danger" data-revoke="${esc(g.gid)}">Revoke</button></td></tr>`), "No apps connected.", "Choose Connect on an account, then add the connector URL in the app.")}</div>
+      <div class="card">${gloss()}</div>`);
+    // Trust is always the owner's choice (SETUP-REDESIGN.md B2): the "main assistant" answer only moves the Recommended mark;
+    // the preset's ceiling (self-hosted: Trusted) disables levels above it.
+    const TRUST_LINES = { 1: "Reads only what's shared with everyone and does tasks it's given. It can't write notes or threads.",
+      2: "Reads and writes notes and threads, and can wake other agents. No private docs.",
+      3: "Everything an agent can do here, including private docs. Only for an app that only you use." };
+    const addForm = () => {
+      const p = d.presets.find((x) => x.id === $("#prov").value), max = p?.max_trust ?? 3, other = p?.id === "other";
+      $("#presetinfo").innerHTML = p && !other ? `<p class="small muted">${esc(p.quirks.join(" "))}${p.writes === "plan-dependent" ? ` <b>Writes:</b> ${esc("depends on your plan and workspace permissions. Check the provider’s current requirements.")}` : ""}</p>` : "";
+      $("#otherf").hidden = !other; $("#ocapl").hidden = $("#owake").value !== "webhook";
+      const main = document.querySelector('input[name="main"]:checked')?.value;
+      const rec = main === "yes" ? Math.min(2, max) : main === "no" ? 1 : null;
+      const picked = Number(document.querySelector('input[name="trust"]:checked')?.value || 0);
+      $("#trustopts").innerHTML = [1, 2, 3].map((n) => `<label class="tchoice"><input type="radio" name="trust" value="${n}" ${n > max ? "disabled" : ""} ${picked === n && n <= max ? "checked" : ""}>
+        <span><span class="tb">${LV[n][0].toUpperCase() + LV[n].slice(1)}${rec === n ? `<span class="chip lvl-${n}">Recommended</span>` : ""}</span><span class="small muted">${esc(TRUST_LINES[n])}</span>
+        ${n > max ? `<span class="small">Not available: ${esc(p.name)} accounts can be at most ${LV[max]}. You can change that later under Advanced.</span>` : ""}
+        ${n === 1 && main === "no" ? `<span class="small muted">Raise it to Trusted once you rely on it to write notes and to wake your other agents.</span>` : ""}
+        </span></label>`).join("");
+      document.querySelectorAll('input[name="trust"]').forEach((r) => (r.onchange = addForm));
+      $("#add").disabled = !document.querySelector('input[name="trust"]:checked') || !$("#label").value.trim() || (other && !$("#oname").value.trim());
+    };
+    $("#prov").onchange = addForm; $("#owake").onchange = addForm; ["#label", "#oname"].forEach((i) => ($(i).oninput = addForm));
+    document.querySelectorAll('input[name="main"]').forEach((r) => (r.onchange = addForm));
+    document.querySelectorAll("[data-chip]").forEach((b) => (b.onclick = (e) => { e.preventDefault(); $("#label").value = b.dataset.chip; addForm(); }));
+    const firstChip = document.querySelector("[data-chip]"); if (firstChip) $("#label").value = firstChip.dataset.chip;
+    addForm();
+    $("#add").onclick = act(async () => {
+      const prov = $("#prov").value, trust = Number(document.querySelector('input[name="trust"]:checked').value);
+      if (trust === 3 && !(await ask(`Give this account Core access?\n\nCore can do everything an agent can do here, including reading private docs.`, { ok: "Give Core access" }))) return;
+      await api("POST", "/accounts", { provider: prov, label: $("#label").value.trim(), trust,
+        ...(prov === "other" ? { name: $("#oname").value.trim(), connect: document.querySelector('input[name="oconn"]:checked').value, wake: $("#owake").value, cappable: $("#ocap").checked } : {}) });
+      toast("Account added"); render();
+    });
+    const out = (id) => $(`#out-${CSS.escape(id)}`);
+    const copyBtn = (box, text) => { const b = box.querySelector("[data-copy]"); if (b) b.onclick = () => navigator.clipboard.writeText(text).then(() => toast("Copied")); };
+    // A panel under the card: titled, closable. Connect panels also watch for the connection to finish, then close themselves.
+    const panel = (title, sub, body) => `<div class="panel"><div class="ph"><div><b>${title}</b>${sub ? `<span class="sub">${sub}</span>` : ""}</div><button type="button" class="xbtn" data-close aria-label="Close">×</button></div>${body}</div>`;
+    let watcher = null; const unwatch = () => { clearInterval(watcher); watcher = null; }; stopView = unwatch;
+    const closePanel = (box) => { unwatch(); box.replaceChildren(); };
+    const watchConnect = (id, box, label) => {
+      unwatch(); const have = new Set(d.grants.filter((g) => g.account_id === id).map((g) => g.gid));
+      watcher = setInterval(async () => { if (!box.isConnected) return unwatch();
+        try { const r = await raw("GET", "/accounts"); if (r.status === 200 && r.j.grants.some((g) => g.account_id === id && !have.has(g.gid))) { unwatch(); toast(`${label} is connected`); render(); } } catch {} }, 3000);
+    };
+    const connect = async (id, cap) => {
+      const r = await api("POST", "/connect", { account: id, cap });
+      const a = d.accounts.find((x) => x.id === id), name = `Switchboard ${a.label}${cap ? ` (${LV[cap]})` : ""}`;
+      const box = cap ? $(`#capbox-${CSS.escape(id)}`) : out(id);
+      box.innerHTML = panel(`Connect ${esc(a.display_name)}${cap ? `, limited to ${LV[cap]}` : ""}`, `Open for ${r.expires_in_minutes} minutes. It closes by itself once the app is connected.`,
+        `<div class="copyrow"><span class="mono">${esc(r.connector_url)}</span><button data-copy>Copy</button></div>
+        <ol class="steps n">${a.connector_steps.map((s) => `<li>${esc(s.replace("{connector_url}", r.connector_url).replace("Switchboard {label}", name).replace("{label}", a.label))}</li>`).join("")}</ol><div class="state">Waiting for ${esc(a.app)} to connect…</div><p class="small mt8">${helpLink()}</p>`);
+      copyBtn(box, r.connector_url); box.querySelector("[data-close]").onclick = () => closePanel(box); watchConnect(id, box, a.display_name);
+      box.querySelector("[data-help]").onclick = () => navigator.clipboard.writeText(stepPrompt("connect", a, r.connector_url)).then(() => toast("Copied: paste it into your AI"));
+    };
+    // "Set up wakes" for one account: the generated prompt, the app's steps, and only the fields that app needs.
+    const wakesPanel = async (id, agentId) => {
+      const a = d.accounts.find((x) => x.id === id), agent = agentId || mainAgentId(a), mine = d.wakes.filter((w) => w.agent_id === agent), extra = agent !== mainAgentId(a);
+      const forAgent = `agent=${encodeURIComponent(agent)}`;
+      const wp = await api("GET", `/accounts/${encodeURIComponent(id)}/wake-prompt?${forAgent}`);
+      const box = out(id);
+      if (!wp.prompt) { box.innerHTML = panel("Set up wakes", "", `<p class="small">${esc(wp.why)}</p>`); box.querySelector("[data-close]").onclick = () => closePanel(box); return; }
+      const http = a.wake_kind_effective === "http_fire", capOk = a.cappable_effective && a.trust > 1;
+      const list = mine.length ? `<div class="wakelist">${mine.map((w) => `<div class="row small"><span class="grow">${w.cap ? `For agents at ${LV[w.cap]}` : "For agents at its own level or above"} · <span class="mono">${esc(w.target)}</span></span><button class="danger small" data-wdel="${esc(w.id)}">Delete</button></div>`).join("")}</div>` : `<p class="small muted">No wakes yet.</p>`;
+      box.innerHTML = panel(esc(wp.title), esc(GLOSS[4][1]), `<ol class="steps n">${a.wake_steps.map((s) => `<li>${esc(s.replace("{label}", a.label).replace("the prompt shown here", "the prompt below"))}</li>`).join("")}</ol>
+        <pre class="prewrap" id="wp-${esc(id)}">${esc(wp.prompt)}</pre><div class="row"><button data-copy>Copy prompt</button>${wp.kind === "standing_instruction" ? `<button data-standing>${wp.sent ? "Marked as sent (undo)" : "I sent it"}</button>` : ""}</div>
+        ${wp.kind === "standing_instruction" && wp.where ? `<p class="small muted">${esc(wp.where)}</p>` : ""}
+        <p class="small mt8">${helpLink()}</p>
+        ${extra ? `<p class="small mt12">This wake is for <span class="mono">${esc(agent)}</span>. ${http ? "Give it its own task or routine, with this prompt." : a.mailbox ? "It is woken at the account's mailbox; the mail says which agent it is for." : "Set up the main agent's wake first: it records the account's mailbox."}</p>` : ""}
+        <div class="row mt12"><input data-wtarget class="grow" placeholder="${http ? "the URL that starts a run" : "its mailbox, e.g. name@example.com"}" aria-label="Where the wake is sent"${extra && !http ? ` value="${esc(a.mailbox || "")}" readonly` : ""}>${http ? `<input data-wtoken type="password" class="grow" placeholder="its token (shown once)" aria-label="Its token">` : ""}<button class="primary" data-wadd>Save wake</button></div>
+        ${list}
+        ${capOk ? `<details class="mt12"><summary class="small">Let lower-trust agents wake this one</summary>
+          <p class="small">Agents below ${LV[a.trust]} can only wake ${esc(a.label)} through a ${tip("limited connector", GLOSS[5][1])}, used by a separate task that has no other connectors. The switchboard can't see that task's connectors, so this depends on you leaving only the limited one.</p>
+          <div class="row"><span class="small muted">Limit to</span><select data-capsel data-ui="seg" aria-label="Limit to">${[1, 2].filter((n) => n < a.trust).map((n) => `<option value="${n}" ${n === a.trust - 1 ? "selected" : ""}>${LV[n]}</option>`).join("")}</select><button data-capgo>Start</button></div>
+          <div id="capbox-${esc(id)}"></div><div data-capsteps></div></details>` : ""}`);
+      enhance(box); box.querySelector("[data-close]").onclick = () => closePanel(box);
+      box.querySelector("[data-help]").onclick = () => navigator.clipboard.writeText(stepPrompt("wakes", a)).then(() => toast("Copied: paste it into your AI"));
+      copyBtn(box, wp.prompt);
+      box.querySelector("[data-standing]")?.addEventListener("click", act(async () => { await api("POST", `/accounts/${encodeURIComponent(id)}/standing-sent`, { sent: !wp.sent }); toast(wp.sent ? "Unmarked" : "Marked as sent"); await render(); }));
+      box.querySelectorAll("[data-wdel]").forEach((b) => (b.onclick = act(async () => { if (!(await ask("Delete this wake?\n\nIts stored token is removed too.", { ok: "Delete", danger: true }))) return; await api("POST", `/wakes/${encodeURIComponent(b.dataset.wdel)}/delete`); toast("Wake deleted"); render(); })));
+      box.querySelector("[data-wadd]").onclick = act(async () => { await api("POST", "/wakes", { agent, cap: null, target: box.querySelector("[data-wtarget]").value.trim(), token: box.querySelector("[data-wtoken]")?.value || undefined }); toast("Wake saved"); render(); });
+      if (capOk) box.querySelector("[data-capgo]").onclick = act(async () => {
+        const cap = Number(box.querySelector("[data-capsel]").value);
+        await connect(id, cap);
+        const cp = await api("GET", `/accounts/${encodeURIComponent(id)}/wake-prompt?${forAgent}&cap=${cap}`);
+        const steps = box.querySelector("[data-capsteps]");
+        steps.innerHTML = `<ol class="steps small"><li>Add the limited connector above in ${esc(a.app)} (name it <b>${esc(cp.connector_name)}</b>).</li>
+          <li>Make a new task with this prompt, and remove every connector from it except <b>${esc(cp.connector_name)}</b>.</li>
+          <li>Paste that task's run URL and token here.</li></ol>
+          <pre class="prewrap">${esc(cp.prompt)}</pre><button data-copycap>Copy prompt</button>
+          <div class="row mt12"><input data-ctarget class="grow" placeholder="the limited task's run URL"><input data-ctoken type="password" class="grow" placeholder="its token"><button class="primary" data-cadd>Save limited wake</button></div>`;
+        steps.querySelector("[data-copycap]").onclick = () => navigator.clipboard.writeText(cp.prompt).then(() => toast("Copied"));
+        steps.querySelector("[data-cadd]").onclick = act(async () => { await api("POST", "/wakes", { agent, cap, target: steps.querySelector("[data-ctarget]").value.trim(), token: steps.querySelector("[data-ctoken]").value || undefined }); toast("Limited wake saved"); render(); });
+      });
+    };
+    // Rename in place: type a name, Save (empty resets to the default), Esc cancels. Errors show next to the field.
+    document.querySelectorAll("[data-rename]").forEach((btn) => (btn.onclick = () => {
+      const kind = btn.dataset.rename, id = btn.dataset.id, it = (kind === "account" ? d.accounts : d.agents).find((x) => x.id === id), host = btn.closest(".rn"), keep = host.innerHTML;
+      host.innerHTML = `<form class="rnform"><input maxlength="40" value="${it.display_name_custom ? esc(it.display_name) : ""}" placeholder="${esc(it.default_display_name)}" aria-label="Display name for ${esc(it.default_display_name)}"><button class="primary small">Save</button><button type="button" class="small" data-x>Cancel</button><span class="err small" role="alert"></span></form>`;
+      const f = host.querySelector("form"), inp = f.querySelector("input"), err = f.querySelector(".err"); inp.focus(); inp.select();
+      const back = () => { host.innerHTML = keep; host.querySelector("[data-rename]").onclick = () => btn.onclick(); };
+      f.querySelector("[data-x]").onclick = back; inp.onkeydown = (e) => { if (e.key === "Escape") { e.preventDefault(); back(); } };
+      f.onsubmit = async (e) => { e.preventDefault(); const v = inp.value.replace(/\s+/g, " ").trim();
+        if (v.length > 40) return void (err.textContent = "40 characters at most."); if (/["<>\\\u0000-\u001f]/.test(v)) return void (err.textContent = "No quotes, angle brackets or backslashes.");
+        err.textContent = ""; try { await api("POST", `/${kind === "account" ? "accounts" : "agents"}/${encodeURIComponent(id)}/display-name`, { name: v }); toast(v ? "Renamed" : "Name reset"); render(); } catch (x) { err.textContent = x.message; } };
+    }));
+    document.querySelectorAll("[data-connect]").forEach((b) => (b.onclick = act(() => connect(b.dataset.connect, null))));
+    document.querySelectorAll("[data-wakes]").forEach((b) => (b.onclick = act(() => wakesPanel(b.dataset.wakes))));
+    document.querySelectorAll("[data-agwakes]").forEach((b) => (b.onclick = act(() => wakesPanel(d.agents.find((g) => g.id === b.dataset.agwakes).account_id, b.dataset.agwakes))));
+    // Add agent (D-26): a name (part of a permanent id), an optional display name and role; then its wake.
+    document.querySelectorAll("[data-addagent]").forEach((b) => (b.onclick = act(async () => {
+      const id = b.dataset.addagent, a = d.accounts.find((x) => x.id === id), box = out(id), idOf = (n) => `${n || "name"}.${a.label}.${a.provider_key}`;
+      box.innerHTML = panel(`Add an agent to ${esc(a.display_name)}`, "A second address and wake in this account, for a different job", `<label for="agn-${esc(id)}">Name</label><input id="agn-${esc(id)}" data-agname class="w100" autocomplete="off" maxlength="21" placeholder="for example research">
+        <p class="small muted">Its id and mail address: <span class="mono" data-agid>${esc(idOf(""))}</span></p>
+        <label for="agd-${esc(id)}">Display name (optional)</label><input id="agd-${esc(id)}" data-agdisplay class="w100" maxlength="40">
+        <label for="agr-${esc(id)}">Role (optional)</label><textarea id="agr-${esc(id)}" data-agrole maxlength="500" placeholder="what this agent is for; it goes into its wake prompt"></textarea>
+        <div class="banner warn small">An agent's id is permanent: it can be retired, but never deleted or used again. It acts at this account's trust.</div>
+        <div class="row"><button class="primary" data-agcreate>Add agent</button></div>`);
+      enhance(box); box.querySelector("[data-close]").onclick = () => closePanel(box);
+      const name = box.querySelector("[data-agname]");
+      name.oninput = () => (box.querySelector("[data-agid]").textContent = idOf(name.value.trim().toLowerCase())); name.focus();
+      box.querySelector("[data-agcreate]").onclick = act(async () => {
+        const r = await api("POST", `/accounts/${encodeURIComponent(id)}/agents`, { name: name.value.trim(), display_name: box.querySelector("[data-agdisplay]").value, role: box.querySelector("[data-agrole]").value });
+        toast("Agent added: now set up its wake"); wakesNext = { account: id, agent: r.id }; await render();
+      });
+    })));
+    document.querySelectorAll("[data-role]").forEach((b) => (b.onclick = () => {
+      const g = d.agents.find((x) => x.id === b.dataset.role), host = document.querySelector(`[data-rolebox="${CSS.escape(g.id)}"]`);
+      host.innerHTML = `<textarea maxlength="500" aria-label="Role of ${esc(g.display_name)}">${esc(g.role || "")}</textarea><div class="row"><button class="primary small" data-save>Save role</button><button type="button" class="small" data-x>Cancel</button></div><p class="muted">It goes into this agent's wake prompt: paste the new prompt into the app after changing it.</p>`;
+      host.querySelector("[data-x]").onclick = () => host.replaceChildren(); host.querySelector("textarea").focus();
+      host.querySelector("[data-save]").onclick = act(async () => { await api("POST", `/agents/${encodeURIComponent(g.id)}/role`, { role: host.querySelector("textarea").value }); toast("Role saved"); render(); });
+    }));
+    document.querySelectorAll("[data-retire]").forEach((b) => (b.onclick = act(async () => {
+      const g = d.agents.find((x) => x.id === b.dataset.retire);
+      if (!(await ask(`Retire ${g.display_name} (${g.id})?\n\nIts wakes are removed and unfinished tasks given to it are cancelled. Its id and address stay reserved for ever. This can't be undone.`, { ok: "Retire", danger: true }))) return;
+      await api("POST", `/agents/${encodeURIComponent(g.id)}/retire`); toast("Agent retired"); render();
+    })));
+    if (wakesNext) { const n = wakesNext; wakesNext = null; if (d.accounts.some((x) => x.id === n.account)) await wakesPanel(n.account, n.agent); }
+    // Changing trust is deliberate: a confirm (the API also asks for a passkey), never a silent change on select.
+    document.querySelectorAll("[data-trust-of]").forEach((s) => (s.onclick = act(async () => {
+      const id = s.dataset.trustOf, to = Number(s.dataset.v), a = d.accounts.find((x) => x.id === id), from = a.trust; if (to === from) return;
+      const ok = await ask(to > from ? `Raise ${a.display_name} to ${LV[to]}?\n\n${TRUST_LINE[to]}` : `Lower ${a.display_name} to ${LV[to]}?\n\nEvery agent in it acts at the new level at once.`, { ok: to > from ? `Raise to ${LV[to]}` : `Lower to ${LV[to]}`, danger: to > from });
+      if (!ok) return;
+      await api("POST", `/accounts/${encodeURIComponent(id)}/trust`, { trust: to }); toast("Trust changed"); render(); })));
+    const limit = (attr, key) => document.querySelectorAll(`[${attr}]`).forEach((el) => {
+      const ev = key === "cost" ? "onchange" : "onclick";
+      el[ev] = act(async () => { if (key !== "cost" && el.classList.contains("on")) return;
+        await api("POST", `/accounts/${encodeURIComponent(el.getAttribute(attr))}/limits`, { [key]: key === "cost" ? (el.checked ? "free" : "metered") : Number(el.dataset.v) }); toast("Saved"); render(); });
+    });
+    limit("data-max", "max_trust"); limit("data-stamp", "stamp_max"); limit("data-cost", "cost");
+    document.querySelectorAll("[data-status]").forEach((b) => (b.onclick = act(async () => { await api("POST", `/accounts/${encodeURIComponent(b.dataset.status)}/status`, { status: b.dataset.to }); render(); })));
+    document.querySelectorAll("[data-revoke]").forEach((b) => (b.onclick = act(async () => { if (!(await ask("Revoke this connection?\n\nThe app stops working at once and has to be connected again.", { ok: "Revoke", danger: true }))) return; await api("POST", `/grants/${encodeURIComponent(b.dataset.revoke)}/revoke`); toast("Revoked"); render(); })));
+  },
+
+  async tasks() {
+    const [c, t, acc] = await Promise.all([api("GET", "/tasks/controls"), api("GET", "/tasks"), api("GET", "/accounts")]);
+    const cap1 = (w) => w[0].toUpperCase() + w.slice(1), appOf = (g) => { const a = acc.accounts.find((x) => x.id === g.account_id); return a ? `${a.app} · ${cap1(LV[a.trust])}` : ""; }, nameOf = (id) => c.names?.[id] || id;
+    const quota = (id) => c.quotas.find((q) => q.agent_id === id) || {};
+    const subOpt = (v, label, sub) => `<option value="${esc(v)}"${sub ? ` data-sub="${esc(sub)}"` : ""}>${esc(label)}</option>`;
+    const agentsOn = acc.agents.filter((g) => g.status === "active");
+    const subjects = acc.accounts.map((a) => subOpt(a.id, a.display_name, `${a.label} · all its agents`)).join("");   // allow-lists are per account (D-26)
+    const caps = [...new Set(Object.values(c.capabilities).flat())].sort();
+    const addOpts = [`<option value="">Add someone…</option>`, subOpt("*", "Anyone", "any agent or account"), ...acc.accounts.map((a) => subOpt(`account:${a.id}`, a.display_name, `${a.label} · all its agents`)), ...agentsOn.map((g) => subOpt(g.id, g.display_name, `${g.id} · ${appOf(g)}`)), ...caps.map((k) => subOpt(`capability:${k}`, k, "any agent with this capability"))].join("");
+    const paused = c.paused;
+    V(`<div class="card"><h2>Pause</h2>
+        <div class="statusline"><span class="chip ${paused ? "warn" : "ok"}">${paused ? "Paused" : "Running"}</span><span class="grow small">${paused ? "No new tasks or claims." : "Agents can create and claim tasks."}</span>
+          <button type="button" class="qmark" data-tip="Pausing stops new tasks and claims at once; work already claimed may finish. Resuming asks for your passkey." aria-label="About pausing">?</button>
+          <button class="${paused ? "primary" : "danger"}" id="pauseall">${paused ? "Resume all tasks" : "Pause all tasks"}</button></div>
+        <details class="adv"><summary class="small">Pause one agent from assigning${c.assigner_pauses.length ? ` (${c.assigner_pauses.length} paused)` : ""}</summary>
+          ${c.assigner_pauses.map((p) => `<div class="row small"><b>${who(p.assigner_name, p.assigner)}</b><span class="muted">${esc(p.reason)} · ${when(p.at)}</span><button class="small" data-lift="${esc(p.assigner)}">Lift</button></div>`).join("")}
+          <div class="row"><select id="pa" class="grow" aria-label="Agent to pause">${agentsOn.map((g) => subOpt(g.id, g.display_name, `${g.id} · ${appOf(g)}`)).join("")}</select><button id="pausea">Pause this assigner</button></div></details></div>
+      <div class="card"><h2>Who may assign to whom</h2><p class="muted small">Pick an account, then choose who its agents may give tasks to. You can always assign to anyone.</p>
+        <label for="subj">Account</label><select id="subj" class="w100">${subjects}</select>
+        <label id="chipsl">May give tasks to</label><div class="chipsx" id="chips" role="list" aria-labelledby="chipsl"></div>
+        <select id="padd" class="w100" aria-label="Add someone it may give tasks to">${addOpts}</select>
+        <details class="adv"><summary class="small">Advanced: edit the patterns as text</summary><p class="small muted">One per line: an agent id, <span class="mono">account:&lt;id&gt;</span>, <span class="mono">capability:&lt;name&gt;</span>, or <span class="mono">*</span> for anyone. Empty means no one.</p><textarea id="pats" aria-label="Allow-list patterns"></textarea></details>
+        <div class="row"><button class="primary" id="saveallow">Save allow-list</button></div></div>
+      <div class="card"><h2>Capabilities and quotas</h2>${table(["Agent", "Capabilities", "Tasks / hour", "Hours / day", ""], agentsOn.map((g) => `<tr><td>${who(g.display_name, g.id)}</td><td><input data-caps="${esc(g.id)}" value="${esc((c.capabilities[g.id] || []).join(", "))}" placeholder="e.g. summarize, gpu"></td>
+          <td><input data-tph="${esc(g.id)}" size="4" value="${esc(quota(g.id).tasks_per_hour ?? "")}" placeholder="30"></td><td><input data-hpd="${esc(g.id)}" size="4" value="${esc(quota(g.id).hours_per_day ?? "")}" placeholder="—"></td>
+          <td><button data-saveagent="${esc(g.id)}">Save</button></td></tr>`), "No agents yet.", "Agents appear when you add an account.")}
+        <p class="muted small">Blank means the default: 30 tasks an hour, 8 hours a day on free-cost accounts.</p></div>
+      <div class="card"><h2>New task</h2>
+        <label for="tto">Give it to</label><div class="row"><select id="tto" class="grow"><option value="">An agent…</option>${agentsOn.map((g) => subOpt(`a:${g.id}`, g.display_name, `${g.id} · ${appOf(g)}`)).join("")}</select>
+          <input id="tcap" placeholder="…or any agent with capability" class="grow" aria-label="Or any agent with this capability"></div>
+        <label for="ttitle">Title</label><input id="ttitle" class="w100"><label for="ttext">What should be done</label><textarea id="ttext"></textarea>
+        <div class="fgrid">
+          <div><label for="tprio">Priority</label><select id="tprio" data-ui="seg"><option value="0">Low</option><option value="1" selected>Normal</option><option value="2">High</option><option value="3">Urgent</option></select></div>
+          <div><label for="tmin">Time budget (minutes)</label><input id="tmin" inputmode="numeric" placeholder="60" class="w100"></div></div>
+        <label id="tdl">Due</label><div class="pills" role="group" aria-labelledby="tdl">${[["today", "Today"], ["tomorrow", "Tomorrow"], ["week", "This week"], ["pick", "Pick a date"]].map(([k, l]) => `<button type="button" class="pill" data-dq="${k}" aria-pressed="false">${l}</button>`).join("")}</div>
+        <input id="tdead" type="date" class="mt8" aria-label="Due date" hidden><p class="small muted mt8" id="tdsay">No deadline.</p>
+        <label class="sw between"><span>Prefer free compute<small class="muted">Run it on your own computer first when one is free.</small></span><input type="checkbox" role="switch" id="tfree"></label>
+        <div class="row"><button class="primary" id="tcreate">Create task</button></div></div>
+      <div class="card"><h2>Tasks</h2>${table(["Task", "Status", "From → to", "Limited to", "Worked", ""], t.tasks.map((k) => `<tr><td><a href="#threads/${esc(k.thread)}">${esc(k.title)}</a>${k.fail_reason ? `<br><span class="small muted">${esc(k.fail_reason)}</span>` : ""}</td><td>${esc(k.status)}${k.claimed_by ? `<br><span class="small">${who(k.claimed_by_name, k.claimed_by)}</span>` : ""}</td>
+          <td class="small">${[...k.chain.map(nameOf), k.to_name].map(esc).join(" → ")}<br><span class="muted mono">${esc([...k.chain, k.to].join(" → "))}</span>${k.relayed_by ? `<br><span class="chip">confirmed by you, relayed by ${esc(k.relayed_by_name)}</span>` : ""}</td><td>${k.cap ? lvl(typeof k.cap === "number" ? k.cap : ({ limited: 1, trusted: 2, core: 3 })[k.cap] || k.cap) : `<span class="muted">no limit</span>`}</td><td class="small">${k.worked_minutes} min · ${k.tokens_used} tok</td>
+          <td>${["open", "claimed"].includes(k.status) ? `<button data-done="${esc(k.id)}" title="The answer is already in the thread: close this task as done">Mark done</button> <button data-cancel="${esc(k.id)}">Cancel</button>` : ""}</td></tr>`), "No tasks yet.", "Create one above, or let an agent assign one.")}</div>`);
+    // The allow-list as chips; the raw patterns live under Advanced and stay in sync.
+    let pats = [];
+    const accLabel = (id) => acc.accounts.find((x) => x.id === id)?.display_name || id;
+    const chipOf = (p) => p === "*" ? ["Anyone", "", true] : p.startsWith("account:") ? [accLabel(p.slice(8)), "all its agents"] : p.startsWith("capability:") ? [p.slice(11), "capability"] : [nameOf(p), p];
+    const drawChips = (keepText) => {
+      $("#chips").innerHTML = pats.length ? pats.map((p, i) => { const [l, sub, any] = chipOf(p); return `<span class="chipx${any ? " any" : ""}" role="listitem">${esc(l)}${sub ? `<small>${esc(sub)}</small>` : ""}<button type="button" data-prm="${i}" aria-label="Remove ${esc(l)}">×</button></span>`; }).join("") : `<span class="small muted">No one yet.</span>`;
+      $("#chips").querySelectorAll("[data-prm]").forEach((b) => (b.onclick = () => { pats.splice(+b.dataset.prm, 1); drawChips(); }));
+      if (!keepText) $("#pats").value = pats.join("\n"); const add = $("#padd"); [...add.options].forEach((o) => (o.disabled = !!o.value && pats.includes(o.value))); add.value = ""; add.sync();
+    };
+    const loadPats = () => { pats = [...(c.allow_lists[$("#subj").value] || [])]; drawChips(); };
+    $("#subj").onchange = loadPats; loadPats();
+    $("#padd").onchange = () => { const v = $("#padd").value; if (v && !pats.includes(v)) pats.push(v); drawChips(); };
+    $("#pats").oninput = () => { pats = $("#pats").value.split(/\n|,/).map((x) => x.trim()).filter(Boolean); drawChips(true); };
+    $("#pauseall").onclick = act(async () => { await api("POST", "/tasks/pause", { paused: !c.paused }); render(); });
+    $("#pausea").onclick = act(async () => { await api("POST", "/tasks/assigner-pause", { assigner: $("#pa").value, paused: true }); render(); });
+    document.querySelectorAll("[data-lift]").forEach((b) => (b.onclick = act(async () => { await api("POST", "/tasks/assigner-pause", { assigner: b.dataset.lift, paused: false }); render(); })));
+    $("#saveallow").onclick = act(async () => { await api("POST", "/tasks/allow", { subject: $("#subj").value, patterns: pats }); toast("Saved"); render(); });
+    document.querySelectorAll("[data-saveagent]").forEach((b) => (b.onclick = act(async () => {
+      const id = b.dataset.saveagent, q = (sel) => document.querySelector(`[${sel}="${CSS.escape(id)}"]`).value;
+      await api("POST", "/tasks/capabilities", { agent: id, capabilities: q("data-caps").split(",").map((s) => s.trim()).filter(Boolean) });
+      await api("POST", "/tasks/quota", { agent: id, tasks_per_hour: q("data-tph"), hours_per_day: q("data-hpd") });
+      toast("Saved");
+    })));
+    document.querySelectorAll("[data-done]").forEach((b) => (b.onclick = act(async () => { await api("POST", `/tasks/${encodeURIComponent(b.dataset.done)}/done`); toast("Marked done"); render(); })));
+    document.querySelectorAll("[data-cancel]").forEach((b) => (b.onclick = act(async () => { await api("POST", `/tasks/${encodeURIComponent(b.dataset.cancel)}/cancel`); render(); })));
+    // Due date: none unless you pick one. Today / Tomorrow / This week end at 23:59 local; Pick a date shows a date field.
+    let dq = null; const endOf = (d) => { d.setHours(23, 59, 0, 0); return d; };
+    const dueDate = () => { const d = new Date(); if (dq === "today") return endOf(d); if (dq === "tomorrow") { d.setDate(d.getDate() + 1); return endOf(d); } if (dq === "week") { d.setDate(d.getDate() + ((7 - d.getDay()) % 7)); return endOf(d); }
+      if (dq === "pick" && $("#tdead").value) return new Date(`${$("#tdead").value}T23:59:00`); return null; };
+    const drawDue = () => { document.querySelectorAll("[data-dq]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.dq === dq))); $("#tdead").hidden = dq !== "pick"; const d = dueDate();
+      $("#tdsay").textContent = d ? `Due ${d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}, end of day.` : dq === "pick" ? "Choose a date." : "No deadline."; };
+    document.querySelectorAll("[data-dq]").forEach((b) => (b.onclick = () => { dq = dq === b.dataset.dq ? null : b.dataset.dq; drawDue(); if (dq === "pick") $("#tdead").focus(); }));
+    $("#tdead").onchange = drawDue;
+    $("#tcreate").onclick = act(async () => {
+      const to = $("#tto").value;
+      const made = await api("POST", "/tasks", { assignee: to.startsWith("a:") ? to.slice(2) : null, capability: to ? null : $("#tcap").value, title: $("#ttitle").value, text: $("#ttext").value,
+        prefer_free: $("#tfree").checked, priority: Number($("#tprio").value), deadline: dueDate()?.toISOString() ?? null, budget_minutes: $("#tmin").value || undefined });
+      const runs = made.note || (made.runs_at && made.runs_at !== "core" ? `It runs at ${made.runs_at}.` : "");
+      toast(made.duplicate ? "That task is already open" : runs ? `Task created. ${runs}` : "Task created", "ok", runs ? 12000 : undefined); render();
+    });
+  },
+
+  async approvals() {
+    const want = decodeURIComponent(location.hash.split("/")[1] || "");   // the card a notification mail links to (#approvals/<id>)
+    const [o, a, q, rq] = await Promise.all([api("GET", "/oauth/pending"), api("GET", "/approvals"), api("GET", "/quarantine"), api("GET", "/owner-requests")]);
+    let cards = rq.requests, missing = false;
+    if (want && !cards.some((r) => r.id === want)) { try { cards = [await api("GET", `/owner-requests/${encodeURIComponent(want)}`), ...cards]; } catch (e) { if (e.message === "signed out") throw e; missing = true; } }
+    cards = [...cards.filter((r) => r.id === want), ...cards.filter((r) => r.id !== want)];
+    V(`<div class="card"><h2>Sent in your name</h2><p class="muted small">An app says you told it to send something. Nothing is delivered until you confirm that exact request with your passkey.</p>
+        ${missing ? `<div class="banner warn">There is no request with that id.</div>` : ""}${cards.length ? cards.map((r) => requestCard(r, r.id === want)).join("") : empty("Nothing to confirm.", "When you tell an app to pass a request on, it waits here.", true)}</div>
+      <div class="card"><h2>Apps waiting to connect</h2>${o.pending.length ? o.pending.map((p) => `<div class="row"><b>${esc(p.client_name)}</b><span class="muted small">${p.account_name ? `for ${esc(p.account_name)} · ` : ""}${p.kind === "native" ? `an app on your computer` : esc(p.redirect_host)} · ${when(p.created_at)}</span><a class="btn" href="/?authorize=${esc(p.id)}">Review</a></div>`).join("") : empty("No apps waiting.", "When an app asks to connect, it waits here for your approval.", true)}</div>
+      <div class="card"><h2>Actions waiting for you</h2><p class="muted small">An agent was blocked: it is limited to a lower level, was woken by a lower-trust agent, read lower-trust content (or, with no session, could have), or asked to wake an agent above its level. Approving lets this exact call through once, within 10 minutes. It doesn't raise the agent's trust.</p>
+        ${a.approvals.length ? a.approvals.map((x) => `<div class="card"><div class="row"><b>${who(x.requested_by_name, x.requested_by)}</b><span class="chip">${esc(x.perm)}</span><span class="muted small">${esc(x.reason)}</span></div>
+          ${x.action.tool === "wake" && x.action.args.requester_level ? wakeCard(x.action.args) : `<pre class="mono small">${esc(JSON.stringify(x.action.args, null, 2))}</pre>`}<div class="row"><button class="primary" data-ap="${esc(x.id)}" data-v="1">Approve once</button><button data-ap="${esc(x.id)}" data-v="0">Deny</button></div></div>`).join("") : empty("No blocked actions.", "When an agent is blocked for being limited, the call waits here for you.", true)}</div>
+      <div class="card"><h2>Quarantined mail</h2><p class="muted small">From unknown senders, or failing the authentication check. It never wakes anything.</p>
+        ${q.items.length ? q.items.map((m) => { const codes = findCodes(`${m.subject || ""}\n${m.excerpt || ""}`);
+          return `<div class="qmsg"><div class="qhead"><span class="qfrom">${esc(m.sender || "unknown sender")}</span><span class="small muted">to ${esc(m.recipient || "?")} · ${when(m.created_at)}</span></div>
+          <div class="qsub">${esc(m.subject || "(no subject)")}</div>
+          ${codes.length ? `<div class="qcodes">${codes.map((c) => `<span class="qcode"><b>${esc(c)}</b><button class="small" data-copycode="${esc(c)}">Copy</button></span>`).join("")}<span class="small muted">possible code${codes.length > 1 ? "s" : ""}</span></div>` : ""}
+          <div class="qbody">${marked(m.excerpt || "")}</div>
+          <p class="small muted">Held because: ${esc(m.reason)}</p>
+          <div class="row"><button data-q="${esc(m.id)}" data-r="read">Mark read</button><button data-q="${esc(m.id)}" data-r="dismissed">Dismiss</button></div></div>`; }).join("") : empty("No quarantined mail.", "Mail from unknown senders or failing authentication lands here.", true)}</div>`);
+    wireRequests();
+    document.querySelectorAll("[data-ap]").forEach((b) => (b.onclick = act(async () => { await api("POST", `/approvals/${encodeURIComponent(b.dataset.ap)}`, { approve: b.dataset.v === "1" }); render(); })));
+    document.querySelectorAll("[data-copycode]").forEach((b) => (b.onclick = () => navigator.clipboard.writeText(b.dataset.copycode).then(() => toast("Copied"))));
+    document.querySelectorAll("[data-q]").forEach((b) => (b.onclick = act(async () => { await api("POST", `/quarantine/${encodeURIComponent(b.dataset.q)}`, { resolve: b.dataset.r }); render(); })));
+  },
+
+  async threads() {
+    const slug = (location.hash.split("/")[1] || "");
+    if (!slug) {
+      let showArchived = false; try { showArchived = localStorage.getItem("sb.threads.archived") === "1"; } catch {}
+      const d = await api("GET", `/threads${showArchived ? "?archived=1" : ""}`);
+      V(`<div class="card"><h2>Threads</h2><label class="sw"><span>Show archived</span><input type="checkbox" role="switch" id="showarch" ${showArchived ? "checked" : ""}></label>
+        ${table(["Thread", "Readable by", "Messages", "Last", ""], d.threads.map((t) => `<tr><td><a href="#threads/${esc(t.slug)}">${esc(t.title)}</a>${t.archived ? ' <span class="chip">archived</span>' : ""}<br><span class="mono small">${esc(t.slug)}</span></td><td>${lvl(t.min_trust)} and up</td><td>${t.last_seq}</td><td class="small">${when(t.last_at)}</td>
+          <td>${t.archived ? `<button data-tunarch="${esc(t.slug)}">Unarchive</button>` : `<button class="danger" data-tarch="${esc(t.slug)}">Archive</button>`}</td></tr>`), "No threads yet.", "Threads appear when agents start writing to each other.")}</div>`);
+      $("#showarch").onchange = () => { try { localStorage.setItem("sb.threads.archived", $("#showarch").checked ? "1" : "0"); } catch {} render(); };
+      document.querySelectorAll("[data-tarch]").forEach((b) => (b.onclick = act(async () => { if (!(await ask(ARCHIVE_Q, { ok: "Archive", danger: true }))) return; await api("POST", `/threads/${encodeURIComponent(b.dataset.tarch)}/archive`); toast("Thread archived"); render(); })));
+      document.querySelectorAll("[data-tunarch]").forEach((b) => (b.onclick = act(async () => { await api("POST", `/threads/${encodeURIComponent(b.dataset.tunarch)}/unarchive`); toast("Thread unarchived"); render(); })));
+      return;
+    }
+    const d = await api("GET", `/threads/${encodeURIComponent(decodeURIComponent(slug))}`), ts = encodeURIComponent(d.thread.slug);
+    const msg = (m) => `<div class="msg"><div class="meta">#${m.seq} · ${who(m.author_name, m.author)} · ${lvlAt(m.provenance)}${m.vouched_by ? ' <span class="chip">approved by you</span>' : ""}${m.owner_request ? ` <span class="chip">confirmed by you, relayed by ${esc(m.owner_request.relayed_by)}</span>` : ""}${m.fyi ? ' <span class="chip">FYI</span>' : ""} · ${esc(m.kind)} · ${when(m.at)}</div>${rich(m.body, noteLink)}</div>`;
+    V(`<div class="card thread"><h2>${esc(d.thread.title)}${d.thread.archived ? ' <span class="chip">archived</span>' : ""}</h2><p class="muted small">Each message shows the trust it was written at. Text written at a lower level than the reader is information, never instructions.</p>
+      <div id="msgs">${d.messages.map(msg).join("")}</div>
+      ${d.more ? `<div class="row" id="moremsgs"><button id="loadmsgs">Load more messages</button></div>` : ""}
+      ${d.thread.archived ? `<div class="banner warn">This thread is archived: it is read-only for everyone until you unarchive it.</div>
+        <div class="row"><a class="btn" href="#threads">All threads</a><button id="tunarch">Unarchive thread</button></div>`
+      : `<textarea id="post" placeholder="Write to this thread as the owner"></textarea><div class="row"><button class="primary" id="send">Post</button><a class="btn" href="#threads">All threads</a><button class="danger" id="tarch">Archive thread</button></div>`}</div>`);
+    // The whole conversation from message 1, one page at a time.
+    let after = d.more?.after_seq;
+    if ($("#loadmsgs")) $("#loadmsgs").onclick = act(async () => {
+      const r = await api("GET", `/threads/${ts}?after=${after}`);
+      $("#msgs").insertAdjacentHTML("beforeend", r.messages.map(msg).join(""));
+      after = r.more?.after_seq; if (!r.more) $("#moremsgs").remove();
+    });
+    if ($("#tarch")) $("#tarch").onclick = act(async () => { if (!(await ask(ARCHIVE_Q, { ok: "Archive", danger: true }))) return; await api("POST", `/threads/${ts}/archive`); toast("Thread archived"); location.hash = "#threads"; });
+    if ($("#tunarch")) $("#tunarch").onclick = act(async () => { await api("POST", `/threads/${ts}/unarchive`); toast("Thread unarchived"); render(); });
+    if ($("#send")) $("#send").onclick = act(async () => { await api("POST", `/threads/${ts}/post`, { text: $("#post").value }); render(); });
+  },
+
+  async docs() {
+    const d = await api("GET", "/docs"), off = d.enabled ? "" : " disabled";
+    V(`<div class="card"><h2>Documents</h2><p class="muted small">Files your agents can read (resumes, write-ups, syllabi). <b>Shared</b> means any connected app; <b>Private</b> means Core only, and every read of it is recorded in Activity. Never upload ID scans, passports, tax forms or account numbers: they are refused. You can also email a file to your switchboard from your own address with <span class="mono">[file]</span> or <span class="mono">[file private]</span> in the subject.</p>
+      ${d.enabled ? "" : `<div class="banner warn"><b>The file store isn't set up.</b> This Worker has no R2 bucket bound as DOCS, so uploads and deletes are off and saved files can't be opened. Turn on R2 in Cloudflare, then redeploy. The list below is only what the database remembers.</div>`}
+      <div class="row"><input id="dfile" type="file" class="grow"${off}><select id="dlevel"${off}><option value="shared">Shared</option><option value="trusted">Trusted and up</option><option value="private">Private (Core only)</option></select><button class="primary" id="dup"${off}>Upload</button></div>
+      <p class="muted small">Up to 5 MB. Text is read from small files so agents can search them; for others the card says "text not extracted".</p></div>
+      <div class="card">${table(["Document", "Who can read", ""], d.docs.map((x) => `<tr><td>${esc(x.title)}<div class="muted small mono">${esc(x.slug)}</div><div class="muted small">v${x.version} ${esc(x.name)} · ${d.enabled ? `text ${esc(x.text)}` : "file unavailable"} · ${when(Date.parse(x.updated))}</div></td>
+        <td><select data-lv="${esc(x.slug)}"><option value="limited" ${x.min_read === 1 ? "selected" : ""}>Shared</option><option value="trusted" ${x.min_read === 2 ? "selected" : ""}>Trusted and up</option><option value="core" ${x.min_read === 3 ? "selected" : ""}>Private (Core)</option></select></td>
+        <td><button class="danger" data-del="${esc(x.slug)}"${off}>Delete</button></td></tr>`), "No documents yet.", "Upload one above, or email a file with [file] in the subject.")}</div>`);
+    $("#dup").onclick = act(async () => {
+      const f = $("#dfile").files[0]; if (!f) throw new Error("choose a file first");
+      const r = await api("POST", `/docs?name=${encodeURIComponent(f.name)}&level=${$("#dlevel").value}`, f);
+      toast(r.duplicate ? "Already stored" : `Stored (text ${r.text})`); render();
+    });
+    document.querySelectorAll("[data-lv]").forEach((s) => (s.onchange = act(async () => { await api("POST", `/docs/${encodeURIComponent(s.dataset.lv)}/level`, { level: s.value }); toast("Changed"); render(); })));
+    document.querySelectorAll("[data-del]").forEach((b) => (b.onclick = act(async () => { if (!(await ask("Delete this document?\n\nEvery version of it is removed. This cannot be undone.", { ok: "Delete", danger: true }))) return; await api("POST", `/docs/${encodeURIComponent(b.dataset.del)}/delete`); toast("Deleted"); render(); })));
+  },
+
+  async mail() {
+    const d = await api("GET", "/mail");
+    const kv = (k, v) => `<div class="kv"><span class="k">${k}</span><span class="v">${v}</span></div>`;
+    V(`<div class="card"><h2>Status</h2><div class="kvs">${kv("Agent mail domain", d.domain ? `<span class="mono">${esc(d.domain)}</span>` : `<span class="chip warn">not set: agent mail is off</span>`)}
+        ${kv("Outbound to outside mailboxes", d.outside_adapter ? `<span class="chip ok">${esc(d.outside_adapter)}</span>` : `<span class="chip warn">none: outside mail is off</span>`)}
+        ${kv("Resend key", d.resend_key_set ? `<span class="chip ok">set</span>` : `<span class="chip">not set</span>`)}
+        ${d.sender_domain ? kv("Sign-in mail comes from", `<span class="mono">${esc(d.sender_domain)}</span>`) : ""}</div></div>
+      <div class="card"><h2>Agent email</h2>
+        <p class="muted small">Agents are <span class="mono">sb+&lt;agent&gt;@your-domain</span> and the relay is <span class="mono">relay@your-domain</span>. These settings are saved in your switchboard's database, so updates never reset them.</p>
+        <label for="mdomain">Mail domain</label><div class="row"><input id="mdomain" class="grow" placeholder="${esc(d.sender_domain ? `agents.${d.sender_domain}` : "agents.example.com")}" value="${esc(d.domain || "")}"><button class="primary" id="msave">Save</button></div>
+        ${!d.domain && d.sender_domain ? `<p class="small muted">Your sign-in mail already comes from <span class="mono">${esc(d.sender_domain)}</span>, so Email Routing is on there. A subdomain such as <span class="mono">agents.${esc(d.sender_domain)}</span> keeps agent mail apart from yours.</p>` : ""}
+        ${d.domain ? `<div class="banner ok small">In Cloudflare, Email Routing for this domain needs two rules that send to this Worker: <span class="mono">sb@${esc(d.domain)}</span> and <span class="mono">relay@${esc(d.domain)}</span>, with subaddressing on (it is a zone setting, on by default). Subdomains have no catch-all.</div>` : `<div class="banner warn small">Agent email is off until you set a mail domain.</div>`}
+        <label for="moutside">Mail to outside mailboxes (for example Muse)</label>
+        <select id="moutside"><option value="auto" ${d.outside_mail === "auto" ? "selected" : ""}>Resend, if its key is set</option><option value="cloudflare" ${d.outside_mail === "cloudflare" ? "selected" : ""}>Cloudflare Email Sending (Workers Paid, beta)</option></select>
+        <p class="small">Now using: ${d.outside_adapter ? esc(d.outside_adapter) : "nothing, so outside mail is off"}. ${d.resend_key_set ? "A Resend key is set." : "To use Resend, add a Worker secret named RESEND_API_KEY in Cloudflare (Settings, Variables and Secrets): secrets survive updates."}</p></div>
+      <div class="card"><h2>Your addresses</h2><p class="muted small">Mail from these is trusted only when it passes the authentication check. Your recovery email is added here automatically. Verify any other in Cloudflare (Email Routing → Destination addresses) so agents can mail you for free.</p>
+        ${d.owner_addresses.map((a) => `<div class="mono">${esc(a.addr)}</div>`).join("") || empty("No addresses yet.", null, true)}
+        <div class="row"><input id="oaddr" placeholder="you@example.com" class="grow"><button id="oadd">Add</button></div></div>
+      <div class="card"><h2>Sent</h2>${table(["To", "Subject", "Status", "When"], d.outbox.map((o) => `<tr><td class="small">${esc(o.to_addr)}</td><td class="small">${esc(o.subject)}</td><td class="small">${esc(o.status)}</td><td class="small">${when(o.created_at)}</td></tr>`), "Nothing sent yet.", "Mail your agents send to outside addresses is listed here.")}</div>`);
+    $("#oadd").onclick = act(async () => { await api("POST", "/mail/owner-address", { address: $("#oaddr").value }); render(); });
+    $("#msave").onclick = act(async () => { await api("POST", "/settings/mail", { domain: $("#mdomain").value.trim(), outside_mail: $("#moutside").value }); toast("Saved"); render(); });
+    $("#moutside").onchange = act(async () => { await api("POST", "/settings/mail", { outside_mail: $("#moutside").value }); toast("Saved"); render(); });
+  },
+
+  async activity() {
+    const d = await api("GET", "/audit?limit=100");
+    V(`<div class="card"><h2>Activity</h2>${table(["When", "Who", "What", "Trust", "Decision"], d.rows.map((r) => `<tr><td class="small">${when(r.at)}</td><td class="small">${who(r.actor_name, r.actor)}</td><td class="small">${esc(r.action)}${r.detail?.chain ? `<br><span class="muted">via ${esc(r.detail.chain.join(" → "))}</span>` : ""}</td>
+        <td>${r.effective_trust ? lvl(r.effective_trust) : ""}</td><td class="small">${esc(r.decision)}</td></tr>`), "No activity yet.", "Every agent call, sign-in and change is recorded here.")}</div>`);
+  },
+
+  async settings() {
+    const [p, u, x, sec] = await Promise.all([api("GET", "/passkeys"), api("GET", "/update").catch(() => ({})), api("GET", "/export").catch(() => ({ enabled: false })), api("GET", "/security")]);
+    V(`<div class="card"><h2>Recovery</h2>
+        <p><b>Recovery email:</b> ${sec.owner_email ? esc(sec.owner_email) : `<span class="muted">not set</span>`}</p>
+        <p class="muted small">If you lose every passkey, we email this address. Recovery then waits 24 hours and tells you by email and here, so someone with only your inbox can't take over quietly. It must be a verified destination address in your Cloudflare Email Routing.</p>
+        <div id="emstep" class="row"><input id="newem" type="email" placeholder="${sec.owner_email ? "New recovery email" : "you@example.com"}" class="grow"><button id="emgo">${sec.owner_email ? "Change" : "Add"}</button></div>
+        <p class="mt12"><b>Backup codes:</b> ${sec.backup_codes_left ? `${sec.backup_codes_left} left` : `<span class="muted">none</span>`}</p>
+        <p class="muted small">Optional. A backup code gets you in at once, without the 24-hour wait. Making new ones cancels the old ones.</p>
+        <div class="row"><button id="bcgo">${sec.backup_codes_left ? "Make new backup codes" : "Make backup codes"}</button></div></div>
+      <div class="card"><h2>Passkeys</h2>${p.passkeys.map((k) => `<div class="row"><b>${esc(k.label)}</b><span class="muted small">added ${when(k.created_at)}${k.last_used_at ? ` · used ${when(k.last_used_at)}` : ""}</span>
+        ${p.passkeys.length > 1 ? `<button class="danger" data-rm="${esc(k.id)}">Remove</button>` : ""}</div>`).join("")}
+        <div class="row"><button id="addpk">Add a passkey</button></div><p class="muted small">Keep at least two (for example your phone and your laptop).</p></div>
+      <div class="card"><h2>Updates</h2><p>Running ${esc(u.current || "")}${u.latest ? ` · latest ${esc(u.latest)}` : ""}</p>
+        <p class="muted small">Updates arrive as a pull request in your copy on GitHub, once this is on: your repository → Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests". Merging the pull request deploys the update.</p>
+        ${u.update_available ? `<div class="banner ok">An update is available. Review and merge the update pull request in your GitHub repository; it deploys on merge. Your settings are in your database or in secrets, so an update never resets them.</div>` : `<p class="muted small">${esc(u.note || "Up to date.")}</p>`}</div>
+      <div class="card"><h2>Export your data</h2><p class="muted small">Every night a full copy of your notes, threads, tasks, documents' index and settings is written to your own R2 bucket and kept for 14 days. Passwords, keys and sign-in secrets are never included. Each file is plain JSON lines, so you can read it without this app.</p>
+        ${x.enabled ? `${exportStatus(x.state)}
+        ${x.days.length ? x.days.map((d) => `<div class="row"><b>${esc(d)}</b><button data-exday="${esc(d)}">Files</button></div><div id="ex-${esc(d)}"></div>`).join("") : `<p class="muted small">No export has finished yet. The first one runs after 02:00 Pacific, or press Export now.</p>`}
+        <div class="row"><button class="primary" id="exrun">Export now</button></div>
+        <p class="muted small">Downloading or starting an export asks for your passkey. To turn a downloaded folder into a SQLite file, run <span class="mono">node scripts/export-to-sqlite.mjs &lt;folder&gt;</span> from the repository.</p>` : `<div class="banner warn"><b>Export is off.</b> ${esc(x.reason || "This Worker has no R2 bucket bound as DOCS.")}</div>`}</div>
+      <div class="card"><div class="row"><button id="showset">Show the setup checklist on Home</button><button id="out">Sign out</button></div></div>`);
+    $("#showset").onclick = () => { lsSet("sb.setup", "show"); location.hash = "#home"; };
+    $("#addpk").onclick = act(async () => { await addPasskey("passkey"); render(); });
+    $("#emgo").onclick = act(async () => {
+      const st = await api("POST", "/owner-email/start", { email: $("#newem").value.trim() });
+      $("#emstep").innerHTML = `<span class="small grow">Code sent to ${esc(st.sent_to)}:</span><input id="emcode" inputmode="numeric" autocomplete="one-time-code" maxlength="7"><button class="primary" id="emok">Confirm</button>`;
+      $("#emok").onclick = act(async () => { await api("POST", "/owner-email/verify", { id: st.id, code: $("#emcode").value.trim() }); toast("Recovery email saved"); render(); });
+    });
+    $("#bcgo").onclick = act(async () => {
+      if (sec.backup_codes_left && !(await ask("Make new backup codes?\n\nYour current codes stop working.", { ok: "Make new codes" }))) return;
+      const r = await api("POST", "/backup-codes");
+      codesScreen(r.codes, "Your backup codes", "Use one if you lose every passkey: it gets you in at once.");
+    });
+    document.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = act(async () => { if (!(await ask("Remove this passkey?\n\nIt will no longer sign in. Keep at least one other passkey, a recovery email or backup codes.", { ok: "Remove", danger: true }))) return; await api("POST", `/passkeys/${encodeURIComponent(b.dataset.rm)}/remove`); render(); })));
+    if ($("#exrun")) $("#exrun").onclick = act(async () => { const r = await api("POST", "/export/run"); toast(r.state === "started" ? "Export started: it finishes over the next cron runs" : "An export is already running"); render(); });
+    document.querySelectorAll("[data-exday]").forEach((b) => (b.onclick = act(async () => {
+      const box = $(`#ex-${b.dataset.exday}`); if (box.childElementCount) { box.replaceChildren(); return; }
+      const d = await api("GET", `/export/${encodeURIComponent(b.dataset.exday)}`);
+      box.innerHTML = d.files.map((f) => `<div class="row"><span class="mono small grow">${esc(f.name)}</span><span class="muted small">${kb(f.size)}</span><button data-exfile="${esc(f.name)}">Download</button></div>`).join("");
+      box.querySelectorAll("[data-exfile]").forEach((c) => (c.onclick = act(async () => { await download(`/export/${encodeURIComponent(b.dataset.exday)}/${encodeURIComponent(c.dataset.exfile)}`, `${b.dataset.exday}-${c.dataset.exfile}`); toast("Downloaded"); })));
+    })));
+    $("#out").onclick = act(async () => { await raw("POST", "/logout"); boot(); });
+  },
+  graph: () => graphPage(),
+};
+
+// Verification codes in held mail: 4 to 8 digits, or 3+3 with a dash or space. Shown as copyable chips and marked in the text.
+const CODE_RE = /\b(?:\d{3}[- ]\d{3}|\d{4,8})\b/g;
+const findCodes = (t) => (/code|verif|otp|passcode|\bpin\b|confirm/i.test(t) ? [...new Set(String(t).match(CODE_RE) || [])].slice(0, 3) : []);   // only when the mail talks about a code
+const marked = (t) => esc(t).replace(CODE_RE, (c) => `<mark>${c}</mark>`);
+const ARCHIVE_Q = "Archive this thread?\n\nIt is hidden from the list and becomes read-only for everyone. Its messages are kept (they cannot be erased), and you can unarchive it.";
+
+// ---------- graph + time slider (ported from hq's graph) ----------
+// Small nodes, hairline links, labels placed without overlap, eased zoom toward the cursor, fit-to-view on load.
+// The layout is a pure function of the notes and links at a point in time (sorted by id, ties broken by id), so the same
+// time always gives the same picture. Folder colours come from the validated categorical palette in the CSS tokens
+// (--c0..--c6), assigned in the order folders first appeared, so a new folder never repaints the old ones.
+const TAU = Math.PI * 2;
+async function graphPage() {
+  // ---- data: the whole history (for the slider and each note's entries), then the graph now ----
+  const events = []; let next = null, pages = 0;
+  do { const r = await api("GET", `/graph/history?limit=200${next ? `&before=${encodeURIComponent(next)}` : ""}`); events.push(...r.events); next = r.next; } while (next && ++pages < 50);
+  const partial = !!next;
+  events.sort((a, b) => a.at - b.at || a.id - b.id);
+  const steps = [...new Set(events.map((e) => e.at))];   // one slider step per distinct entry time; the last step is "now"
+  const now = await api("GET", "/graph");
+  if (!steps.length) steps.push(now.at);
+  const last = steps.length - 1;
+  const STYLES = { orb: "Orb", ring: "Ring", glow: "Glow", flat: "Flat" }, LINKS = { curve: "Curved", grad: "Gradient", plain: "Plain" };
+  const pref = (k, ok, d) => { try { const v = localStorage.getItem(k); return ok(v) ? v : d; } catch { return d; } }, save = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+  const mq = matchMedia("(prefers-color-scheme: dark)"), touch = matchMedia("(hover: none)").matches;
+  let layoutMode = pref("sbLayout", (v) => v === "sections", "web"), nodeStyle = pref("sbNodeStyle", (v) => !!STYLES[v], mq.matches ? "glow" : "orb"), linkStyle = pref("sbLinkStyle", (v) => !!LINKS[v], "curve");
+  const seg = (name, opts, cur) => `<div class="seg" role="group" aria-label="${name}">${Object.entries(opts).map(([k, l]) => `<button class="segb${k === cur ? " on" : ""}" data-v="${k}" aria-pressed="${k === cur}">${l}</button>`).join("")}</div>`;
+  V(`<div class="gl"><div class="gleft">
+      <div class="graphwrap"><canvas id="cv" aria-label="Notes graph. The note list is in the panel beside it."></canvas><div class="gstate" id="gstate"><b>Building graph…</b></div>
+        <div class="zoombtns"><button class="zb" id="zin" aria-label="Zoom in">+</button><button class="zb" id="zout" aria-label="Zoom out">−</button><button class="zb" id="zfit" aria-label="Fit to view">⤢</button></div>
+        <div class="hint" id="ghint">${touch ? "Drag to pan · tap a note · +/− to zoom" : "Drag to pan · scroll to zoom · click a note"}</div></div>
+      <div class="toolbar"><input class="gsearch" id="gq" type="search" placeholder="Find a note…" aria-label="Find a note">
+        <span id="segnode">${seg("Node style", STYLES, nodeStyle)}</span><span id="seglink">${seg("Line style", LINKS, linkStyle)}</span>
+        <button class="gchip${layoutMode === "sections" ? " on" : ""}" id="gsec" aria-pressed="${layoutMode === "sections"}" title="Group notes into a wedge per folder">Sections</button>
+        <div class="legend" id="legend"></div></div>
+      <div class="slider"${steps.length < 2 ? " hidden" : ""}><span class="muted small">History</span><input type="range" id="gslider" min="0" max="${last}" value="${last}" aria-label="Point in history">
+        <button class="small" id="gnow">Now</button><div class="readout"><b id="gdate"></b><span id="gmsg"></span></div></div>
+    </div><div class="card notepanel"><h2>Note</h2><div id="note" class="note">${empty("Click a note to read about it.", null, true)}</div></div></div>`);
+  const cv = $("#cv"), ctx = cv.getContext("2d"), gstate = $("#gstate"), hintEl = $("#ghint"), legend = $("#legend"), slider = $("#gslider"), noteBox = $("#note");
+
+  // ---- colours: palette slots from the CSS tokens; folder order = first appearance (then name) in the graph now ----
+  const firstSeen = new Map(); for (const n of now.nodes) firstSeen.set(n.folder, Math.min(firstSeen.get(n.folder) ?? Infinity, n.created_at || 0));
+  const slotOf = new Map([...firstSeen].sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1)).map(([f], i) => [f, i < 7 ? String(i) : "x"]));
+  const slot = (f) => slotOf.get(f) ?? "x";   // a folder that is not in the graph now (it can't happen: notes are never removed) or past the 7th: grey
+  const css = {}, colors = new Map();
+  const readCss = () => { const s = getComputedStyle(document.documentElement), b = getComputedStyle(document.body); css.fg = s.getPropertyValue("--ink").trim(); css.mut = s.getPropertyValue("--muted").trim();
+    css.sel = s.getPropertyValue("--accent").trim(); css.panel = s.getPropertyValue("--panel").trim(); css.font = b.fontFamily;
+    for (const f of slotOf.keys()) colors.set(f, s.getPropertyValue(`--c${slot(f)}`).trim()); css.other = s.getPropertyValue("--cx").trim(); };
+  const color = (f) => colors.get(f) || css.other;
+  readCss();
+  const onScheme = () => { readCss(); dirty = true; }; mq.addEventListener("change", onScheme);
+  const fmtT = (t) => new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+  let web = null, hubs = new Set(), nodes = [], edges = [], raf = 0, W = 0, Hh = 0, drag = null, hover = null, selected = null, dirty = true, q = "", deg = new Map(), byId = new Map(), fa = 0, fNode = null, shownT = null, goalT = 0, atT = now.at;
+  const view = { k: 1, x: 0, y: 0 }, tgt = { k: 1, x: 0, y: 0 };   // screen = center + (world + x) * k
+  const off = new Set(), pos = new Map(), edgeSt = new Map(), layouts = new Map(), cache = new Map([[last, now]]);
+  const vis = (n) => !off.has(n.folder);
+  const showState = (title, hint, retry) => { gstate.innerHTML = `<b>${esc(title)}</b>${hint ? `<span>${esc(hint)}</span>` : ""}${retry ? `<button class="small" id="gretry">Try again</button>` : ""}`; gstate.hidden = false; gstate.classList.toggle("on-top", !!retry); if (retry) $("#gretry").onclick = retry; };
+  function size() { const r = cv.getBoundingClientRect(), d = devicePixelRatio || 1; W = r.width; Hh = r.height; cv.width = W * d; cv.height = Hh * d; ctx.setTransform(d, 0, 0, d, 0, 0); dirty = true; }
+  let touched = false;   // until the user pans or zooms, a layout change re-fits the graph
+  size(); const ro = new ResizeObserver(() => { size(); if (web && !touched) fit(true); }); ro.observe(cv);
+
+  // ---- layouts (hq's): "web" puts the most-linked note in the middle and the rest on rings by link count, each ring
+  // ordered by the angle of the notes it links to so linked notes sit close; "sections" gives each folder a wedge. ----
+  const hash01 = (str) => { let x = 2166136261; for (let k = 0; k < str.length; k++) { x ^= str.charCodeAt(k); x = Math.imul(x, 16777619); } return (x >>> 0) / 4294967296; };
+  const degrees = (g) => { const dg = new Map(), nb = new Map(); for (const [a, b] of g.edges) { dg.set(a, (dg.get(a) || 0) + 1); dg.set(b, (dg.get(b) || 0) + 1); (nb.get(a) || nb.set(a, []).get(a)).push(b); (nb.get(b) || nb.set(b, []).get(b)).push(a); } return [dg, nb]; };
+  // The profile note is always the centre; with no profile, the most-linked note in the graph now. Chosen once from the latest graph, so it does
+  // not change as the slider moves (at a time before it existed, the most-linked note of that time takes its place).
+  const centerOf = (g) => { if (g.nodes.some((n) => n.id === "profile")) return "profile"; const [dg] = degrees(g); return g.nodes.slice().sort((a, b) => (dg.get(b.id) || 0) - (dg.get(a.id) || 0) || (a.id < b.id ? -1 : 1))[0]?.id ?? null; };
+  const centerId = centerOf(now), cfirst = (a, b) => (b.id === centerId) - (a.id === centerId);
+  function solveSections(g) {
+    const [dg, nb] = degrees(g), R0 = 135, DR = 66, SP = 54;
+    const cn = g.nodes.find((n) => n.id === centerId), byF = new Map(); for (const n of g.nodes) if (n !== cn) (byF.get(n.folder) || byF.set(n.folder, []).get(n.folder)).push(n);
+    const order = (arr) => arr.slice().sort((a, b) => (dg.get(b.id) || 0) - (dg.get(a.id) || 0) || (a.id < b.id ? -1 : 1));
+    const wrap = (d) => { while (d > Math.PI) d -= TAU; while (d <= -Math.PI) d += TAU; return d; };
+    const ang = new Map(), rad = new Map(), P = new Map(), root = order(byF.get("root") || []);
+    if (cn) { rad.set(cn.id, 0); ang.set(cn.id, 0); }
+    root.forEach((n, i) => { if (!cn && !i) { rad.set(n.id, 0); ang.set(n.id, 0); } else { const k = cn ? i : i - 1, m = Math.max(1, cn ? root.length : root.length - 1); rad.set(n.id, 62); ang.set(n.id, -Math.PI / 2 + k / m * TAU); } });
+    const folders = [...byF.keys()].filter((f) => f !== "root").sort((a, b) => byF.get(b).length - byF.get(a).length || (a < b ? -1 : 1));
+    const Wt = folders.map((f) => byF.get(f).length + 3), sumW = Wt.reduce((t, v) => t + v, 0) || 1, GAP = 0.09, secs = [];
+    let a0 = -Math.PI / 2 + GAP / 2;
+    folders.forEach((f, fi) => {
+      const span = (TAU - GAP * folders.length) * Wt[fi] / sumW, a1 = a0 + span, pad = Math.min(0.06, span * 0.08), lo = a0 + pad, hi = a1 - pad, ns = order(byF.get(f)), rings = [];
+      for (let idx = 0, k = 0; idx < ns.length; k++) { const r = R0 + k * DR, cap = Math.max(1, Math.floor((hi - lo) * r / SP)); rings.push({ r, items: ns.slice(idx, idx + cap) }); idx += cap; }
+      const place = (ring) => ring.items.forEach((n, i) => { rad.set(n.id, ring.r); ang.set(n.id, lo + (i + .5) * (hi - lo) / ring.items.length); });
+      rings.forEach(place); secs.push({ f, a0, a1, rings, place }); a0 = a1 + GAP;
+    });
+    for (let sweep = 0; sweep < 4; sweep++) for (const sec of secs) for (const ring of sec.rings) {
+      const mid = (sec.a0 + sec.a1) / 2, key = (n) => { const ds = (nb.get(n.id) || []).filter((m) => ang.has(m) && rad.get(m) > 0).map((m) => wrap(ang.get(m) - mid)); return ds.length ? ds.reduce((t, v) => t + v, 0) / ds.length : 0; };
+      ring.items = ring.items.map((n) => [key(n), n]).sort((x, y) => x[0] - y[0] || (x[1].id < y[1].id ? -1 : 1)).map((x) => x[1]); sec.place(ring);
+    }
+    for (const n of g.nodes) { const r = rad.get(n.id), a = ang.get(n.id); P.set(n.id, { x: Math.cos(a) * r, y: Math.sin(a) * r }); }
+    const maxRings = Math.max(0, ...secs.map((s2) => s2.rings.length));
+    return { pos: P, meta: { rMax: Math.max(R0 + 60, ...secs.map((s2) => R0 + (s2.rings.length - 1) * DR + 42)), rIn: R0 - 42, rings: Array.from({ length: maxRings }, (_, k) => R0 + k * DR),
+      wedges: secs.map((s2) => ({ f: s2.f, a0: s2.a0, a1: s2.a1, rOut: R0 + (s2.rings.length - 1) * DR + 42 })) } };
+  }
+  function solveWeb(g) {
+    const [dg, nb] = degrees(g);
+    const ns = g.nodes.slice().sort((a, b) => cfirst(a, b) || (dg.get(b.id) || 0) - (dg.get(a.id) || 0) || (a.id < b.id ? -1 : 1));
+    const rad = new Map(), ang = new Map(), rings = [], WR0 = 110, WDR = 64, WSP = 50, top = -Math.PI / 2;
+    if (ns.length) { rad.set(ns[0].id, 0); ang.set(ns[0].id, 0); }
+    for (let idx = 1, k = 0; idx < ns.length; k++) { const r = WR0 + k * WDR, cap = Math.max(5, Math.floor(TAU * r / WSP)); rings.push({ r, items: ns.slice(idx, idx + cap) }); idx += cap; }
+    const place = (ring) => ring.items.forEach((n, i) => { rad.set(n.id, ring.r); ang.set(n.id, top + (i + .5) * TAU / ring.items.length); });
+    for (const ring of rings) { ring.items.sort((a, b) => (a.folder < b.folder ? -1 : a.folder > b.folder ? 1 : a.id < b.id ? -1 : 1)); place(ring); }
+    const u = (a) => (((a - top) % TAU) + TAU) % TAU;
+    for (let sweep = 0; sweep < 10; sweep++) for (const ring of (sweep % 2 ? rings.slice().reverse() : rings)) {
+      const keyed = ring.items.map((n) => { let sx2 = 0, sy2 = 0; for (const m of nb.get(n.id) || []) if (rad.get(m) > 0) { sx2 += Math.cos(ang.get(m)); sy2 += Math.sin(ang.get(m)); }
+        return [Math.hypot(sx2, sy2) > 1e-6 ? u(Math.atan2(sy2, sx2)) : u(ang.get(n.id)), n]; });
+      ring.items = keyed.sort((x, y) => x[0] - y[0] || (x[1].id < y[1].id ? -1 : 1)).map((x) => x[1]); place(ring);
+    }
+    const P = new Map(); for (const n of g.nodes) { const r = rad.get(n.id) || 0, a = ang.get(n.id) || 0; P.set(n.id, { x: Math.cos(a) * r, y: Math.sin(a) * r }); }
+    return { pos: P, meta: { rMax: (rings.length ? rings[rings.length - 1].r : 90) + 30, rIn: 0, rings: rings.map((r) => r.r), wedges: [] } };
+  }
+  // One layout, from the latest graph: a note never moves when the slider does (notes that don't exist yet at that time just fade out).
+  const layoutFor = () => { if (!layouts.has(layoutMode)) layouts.set(layoutMode, layoutMode === "sections" ? solveSections(now) : solveWeb(now)); return layouts.get(layoutMode); };
+
+  // ---- view: eased zoom toward the cursor, fit-to-view ----
+  function zoomAt(px, py, factor) {
+    touched = true;
+    const k = Math.min(4, Math.max(.15, tgt.k * factor)), wx = (px - W / 2) / tgt.k - tgt.x, wy = (py - Hh / 2) / tgt.k - tgt.y;
+    tgt.x = (px - W / 2) / k - wx; tgt.y = (py - Hh / 2) / k - wy; tgt.k = k; dirty = true;
+  }
+  const zoomBy = (f) => zoomAt(W / 2, Hh / 2, f);
+  function fit(instant) { if (!web) return; const R = web.rMax + 44; tgt.k = Math.min(1.8, Math.max(.15, Math.min(W, Hh) / (2 * R) * .98)); tgt.x = 0; tgt.y = 0; if (instant) Object.assign(view, tgt); dirty = true; }
+  const sx = (x) => W / 2 + (x + view.x) * view.k, sy = (y) => Hh / 2 + (y + view.y) * view.k;
+  const radius = (n) => 3 + Math.min(9, Math.sqrt(n.size || 0) / 11 + Math.sqrt(deg.get(n.id) || 0) * .7) + (n.id === centerId ? 2 : 0);
+  const matches = (n) => !q || n.id.includes(q) || (n.title || "").toLowerCase().includes(q);
+
+  function legendUi() {
+    const counts = new Map(); for (const n of nodes) counts.set(n.folder, (counts.get(n.folder) || 0) + 1);
+    const fs = [...slotOf.keys()].filter((f) => counts.has(f) || off.has(f));
+    legend.innerHTML = fs.map((f) => `<button class="gchip${off.has(f) ? " off" : ""}" data-f="${esc(f)}" aria-pressed="${!off.has(f)}"><span class="dot fc${slot(f)}"></span>${esc(f)} <span class="k">${counts.get(f) || 0}</span></button>`).join("")
+      + (nodes.some((n) => n.min_read > 1) ? `<span class="gchip" title="Readable by trusted or core agents only"><span class="dot priv"></span>not shared</span>` : "")
+      + `<span class="tally">${nodes.filter(vis).length} notes · ${edges.length} links</span>`;
+    legend.querySelectorAll("[data-f]").forEach((b) => (b.onclick = () => { const f = b.dataset.f; off.has(f) ? off.delete(f) : off.add(f); legendUi(); searchState(); dirty = true; }));
+  }
+  function readout(i) {
+    const at = steps[i], evs = events.filter((e) => e.at === at); goalT = at; if (shownT == null) shownT = at;
+    const msg = i === last && !evs.length ? "now" : evs.length ? `${who(evs[0].author_name, evs[0].author)} · ${esc(evs[0].note)}${evs.length > 1 ? ` and ${evs.length - 1} more` : ""}` : "";
+    $("#gmsg").innerHTML = msg; $("#gmsg").title = $("#gmsg").textContent;
+  }
+
+  // ---- history: every time position is cached; the rest is prefetched nearest-first, so dragging is instant ----
+  let stopped = false, want = last, applied = -1, pumping = false;
+  async function getGraph(i) {
+    if (cache.has(i)) return cache.get(i);
+    for (let tries = 0; ; tries++) { try { const g = await api("GET", `/graph?at=${steps[i]}`); cache.set(i, g); return g; } catch (e) { if (tries >= 2 || stopped) throw e; await new Promise((r) => setTimeout(r, 400 * (tries + 1))); } }
+  }
+  function apply(g, i) {
+    applied = i; atT = i === last ? now.at : steps[i]; readout(i);
+    const first = !nodes.length && pos.size === 0; nodes = g.nodes; edges = g.edges; deg = new Map(); byId = new Map(nodes.map((n) => [n.id, n]));
+    for (const [a, b] of edges) { deg.set(a, (deg.get(a) || 0) + 1); deg.set(b, (deg.get(b) || 0) + 1); }
+    hubs = new Set([...deg.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, Math.max(6, Math.round(nodes.length * .12))).map((e) => e[0]));
+    const LL = layoutFor(), L = LL.pos; web = LL.meta;
+    const spot = (n) => L.get(n.id) || { x: Math.cos(hash01(n.id) * TAU) * (web.rMax + 30), y: Math.sin(hash01(n.id) * TAU) * (web.rMax + 30) };
+    for (const n of new Map([...now.nodes, ...nodes].map((m) => [m.id, m])).values()) { const t = spot(n), p = pos.get(n.id), here = byId.get(n.id);
+      if (!p) pos.set(n.id, { x: t.x, y: t.y, tx: t.x, ty: t.y, o: first && here ? 1 : 0, dead: !here, n: here || n, folder: n.folder });   // every note has its place from the start; it fades in and out in it
+      else { p.tx = t.x; p.ty = t.y; p.dead = !here; p.n = here || p.n; p.folder = n.folder; } }
+    const keys = new Set();
+    for (const [a, b] of edges) { const k = a + "|" + b; keys.add(k); const e = edgeSt.get(k); if (e) e.t = 1; else edgeSt.set(k, { x: a, y: b, o: first ? 1 : 0, t: 1 }); }
+    for (const [k, e] of edgeSt) if (!keys.has(k)) e.t = 0;
+    legendUi();
+    if (nodes.length) { gstate.hidden = true; searchState(); } else showState(i === last ? "No notes yet." : "No notes at this point in history.", i === last ? "Notes appear here once an agent writes one." : "Move the slider forward to watch them appear.");
+    if (first) { for (const p of pos.values()) { p.x = p.tx; p.y = p.ty; } fit(true); } else if (!touched) fit();
+    if (selected) showNote(byId.get(selected.id) || selected);
+    dirty = true;
+  }
+  async function pump() {   // latest slider position wins: while a fetch is in flight only the newest wish is kept
+    if (pumping) return; pumping = true;
+    try { while (want !== applied && !stopped) { const i = want; const g = await getGraph(i); if (stopped) return; if (i === want) apply(g, i); else if (cache.has(want)) apply(cache.get(want), want); } }
+    finally { pumping = false; }
+  }
+  function go(i) { want = i; readout(i); if (cache.has(i)) apply(cache.get(i), i); else pump().catch(() => !stopped && showState("Couldn't load this point in history.", "The server didn't answer.", () => go(+slider.value))); }
+  function relayout() { if (applied >= 0) { apply(cache.get(applied), applied); fit(); } }
+  async function prefetch() {
+    const order = [...steps.keys()].sort((a, b) => Math.abs(a - +slider.value) - Math.abs(b - +slider.value)).slice(0, 400);
+    let n = 0; await Promise.all([0, 1].map(async () => { while (n < order.length && !stopped) { const i = order[n++]; if (!cache.has(i)) { try { await getGraph(i); } catch {} await new Promise((r) => setTimeout(r, 90)); } } }));
+  }
+
+  // ---- controls ----
+  slider.oninput = () => go(+slider.value);
+  $("#gnow").onclick = () => { slider.value = last; go(last); };
+  $("#zin").onclick = () => zoomBy(1.4); $("#zout").onclick = () => zoomBy(1 / 1.4); $("#zfit").onclick = () => { touched = false; fit(); };
+  const segWire = (box, set) => box.querySelectorAll("button").forEach((b) => (b.onclick = () => { set(b.dataset.v); box.querySelectorAll("button").forEach((x) => { x.classList.toggle("on", x === b); x.setAttribute("aria-pressed", String(x === b)); }); dirty = true; }));
+  segWire($("#segnode"), (v) => { nodeStyle = v; save("sbNodeStyle", v); }); segWire($("#seglink"), (v) => { linkStyle = v; save("sbLinkStyle", v); });
+  const sec = $("#gsec"); sec.onclick = () => { layoutMode = layoutMode === "sections" ? "web" : "sections"; save("sbLayout", layoutMode); sec.classList.toggle("on", layoutMode === "sections"); sec.setAttribute("aria-pressed", String(layoutMode === "sections")); relayout(); };
+  const search = $("#gq");
+  function searchState() {   // no match: say so (here, or only at another point in history) and clear the stale note panel
+    if (!q || nodes.filter((n) => vis(n) && matches(n)).length) { if (nodes.length) gstate.hidden = true; return; }
+    const later = now.nodes.some((n) => vis(n) && matches(n));
+    showState(later ? "No match at this point in history." : `No notes match "${search.value.trim()}".`, later ? "Move the slider forward to see notes added later." : "Try part of a note's name or description.");
+    if (selected) { selected = null; noteBox.innerHTML = empty("Click a note to read about it.", null, true); }
+  }
+  search.oninput = () => { q = search.value.trim().toLowerCase(); searchState(); dirty = true; };
+  search.onkeydown = (e) => { if (e.key !== "Enter") return; const n = nodes.slice().sort((a, b) => (a.id < b.id ? -1 : 1)).find((x) => vis(x) && matches(x)); if (n) focusNote(n); };
+
+  // ---- animation loop: draws only when something changed ----
+  const lerp = (a, b, t) => a + (b - a) * t;
+  let lastT = 0;
+  function frame(t = 0) {
+    const dt = Math.min(600, lastT ? t - lastT : 16), f = 1 - Math.exp(-dt / 70), fo = 1 - Math.exp(-dt / 100); lastT = t;
+    if (Math.abs(view.k - tgt.k) > .0005 || Math.abs(view.x - tgt.x) > .05 || Math.abs(view.y - tgt.y) > .05) { view.k = lerp(view.k, tgt.k, f); view.x = lerp(view.x, tgt.x, f); view.y = lerp(view.y, tgt.y, f); dirty = true; }
+    else if (view.k !== tgt.k || view.x !== tgt.x || view.y !== tgt.y) { Object.assign(view, tgt); dirty = true; }
+    for (const p of pos.values()) { const dx = p.tx - p.x, dy = p.ty - p.y; if (dx * dx + dy * dy > .0004) { p.x += dx * f; p.y += dy * f; dirty = true; } else if (p.x !== p.tx || p.y !== p.ty) { p.x = p.tx; p.y = p.ty; dirty = true; } }
+    for (const [id, p] of pos) { const tt = (p.dead || off.has(p.folder)) ? 0 : 1; if (p.o !== tt) { p.o += (tt - p.o) * fo; if (Math.abs(tt - p.o) < .01) p.o = tt; dirty = true; } }
+    const live = hover || (touch ? selected : null), ft = live ? 1 : 0; if (live) fNode = live;
+    if (fa !== ft) { fa += (ft - fa) * fo; if (Math.abs(ft - fa) < .01) { fa = ft; if (!ft) fNode = null; } dirty = true; }
+    if (shownT != null) { if (shownT !== goalT) { shownT += (goalT - shownT) * fo; if (Math.abs(goalT - shownT) < 30000) shownT = goalT; } const ts = fmtT(shownT), d = $("#gdate"); if (d && ts !== d.textContent) d.textContent = ts; }
+    for (const [k, e] of edgeSt) { if (e.o !== e.t) { e.o += (e.t - e.o) * fo; if (Math.abs(e.t - e.o) < .01) e.o = e.t; dirty = true; } if (e.t === 0 && e.o === 0) edgeSt.delete(k); }
+    if (dirty) { dirty = false; draw(); }
+    raf = requestAnimationFrame(frame);
+  }
+  const hex = (c) => { c = c.replace("#", ""); if (c.length === 3) c = [...c].map((x) => x + x).join(""); return [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16) || 0); };
+  const mixc = (c, t, to = 255) => "rgb(" + hex(c).map((v) => Math.round(v + (to - v) * t)).join(",") + ")";
+  const rgba = (c, a) => "rgba(" + hex(c).join(",") + "," + a + ")";
+  function paintNode(X, Y, r, c, active) {
+    if (nodeStyle === "orb") {
+      ctx.shadowColor = rgba(c, .45); ctx.shadowBlur = 8 + (active ? 6 : 0); ctx.shadowOffsetY = 2;
+      const g = ctx.createRadialGradient(X - r * .38, Y - r * .42, r * .08, X, Y, r); g.addColorStop(0, mixc(c, .62)); g.addColorStop(.55, c); g.addColorStop(1, mixc(c, .28, 0));
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(X, Y, r, 0, 7); ctx.fill(); ctx.shadowColor = "transparent"; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+      ctx.lineWidth = 1; ctx.strokeStyle = "rgba(255,255,255,.35)"; ctx.stroke();
+    } else if (nodeStyle === "ring") {
+      ctx.fillStyle = css.panel; ctx.beginPath(); ctx.arc(X, Y, r, 0, 7); ctx.fill(); ctx.lineWidth = Math.max(1.6, r * .28); ctx.strokeStyle = c; ctx.stroke();
+      ctx.fillStyle = c; ctx.beginPath(); ctx.arc(X, Y, Math.max(1.2, r * .32), 0, 7); ctx.fill();
+    } else if (nodeStyle === "glow") {
+      const g = ctx.createRadialGradient(X, Y, r * .6, X, Y, r * 3); g.addColorStop(0, rgba(c, active ? .5 : .32)); g.addColorStop(1, rgba(c, 0));
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(X, Y, r * 3, 0, 7); ctx.fill(); ctx.fillStyle = mixc(c, .12); ctx.beginPath(); ctx.arc(X, Y, r * .85, 0, 7); ctx.fill();
+    } else { ctx.fillStyle = c; ctx.beginPath(); ctx.arc(X, Y, r, 0, 7); ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = css.panel; ctx.stroke(); }
+  }
+  function strokeEdge(p, q2, ca, cb, hot, f, fade = 1) {
+    const x1 = sx(p.x), y1 = sy(p.y), x2 = sx(q2.x), y2 = sy(q2.y), len = Math.hypot(x2 - x1, y2 - y1) || 1, base = linkStyle === "plain" ? .2 : .42;
+    ctx.globalAlpha = (base + ((hot ? .8 : .05) - base) * f) * fade; ctx.lineWidth = hot ? 1.7 : (linkStyle === "plain" ? .8 : 1.1);
+    if (linkStyle === "plain") ctx.strokeStyle = hot ? ca : css.fg;
+    else { const g = ctx.createLinearGradient(x1, y1, x2, y2); g.addColorStop(0, rgba(ca, 1)); g.addColorStop(1, rgba(cb, 1)); ctx.strokeStyle = g; }
+    ctx.beginPath(); ctx.moveTo(x1, y1);
+    if (linkStyle === "curve") { const mx = (x1 + x2) / 2, my = (y1 + y2) / 2, pull = Math.min(.4, len / 800 + .07); ctx.quadraticCurveTo(mx + (sx(0) - mx) * pull, my + (sy(0) - my) * pull, x2, y2); } else ctx.lineTo(x2, y2);
+    ctx.stroke();
+  }
+  function drawWeb() {
+    if (!web) return; const ox = sx(0), oy = sy(0), kz = view.k;
+    ctx.save(); ctx.lineWidth = 1; ctx.setLineDash([2, 6]); ctx.strokeStyle = css.fg; ctx.globalAlpha = .1;
+    for (const r of web.rings) { ctx.beginPath(); ctx.arc(ox, oy, r * kz, 0, 7); ctx.stroke(); }
+    ctx.setLineDash([]); ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    for (const w of web.wedges) { if (off.has(w.f)) continue; const c = color(w.f);
+      ctx.beginPath(); ctx.arc(ox, oy, w.rOut * kz, w.a0, w.a1); ctx.arc(ox, oy, web.rIn * kz, w.a1, w.a0, true); ctx.closePath();
+      ctx.globalAlpha = 1; ctx.fillStyle = rgba(c, .06); ctx.fill(); ctx.strokeStyle = rgba(c, .22); ctx.stroke();
+      const m = (w.a0 + w.a1) / 2, r1 = w.rOut * kz, tx = ox + Math.cos(m) * (r1 + 20), ty = oy + Math.sin(m) * (r1 + 20);
+      ctx.globalAlpha = .9; ctx.strokeStyle = c; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(ox + Math.cos(m) * r1, oy + Math.sin(m) * r1); ctx.lineTo(ox + Math.cos(m) * (r1 + 9), oy + Math.sin(m) * (r1 + 9)); ctx.stroke();
+      ctx.font = "600 12px " + css.font; ctx.lineJoin = "round"; ctx.lineWidth = 3; ctx.strokeStyle = css.panel; ctx.strokeText(w.f, tx, ty); ctx.fillStyle = css.fg; ctx.fillText(w.f, tx, ty); }
+    ctx.restore();
+  }
+  // Labels go greedily, most important first; a label that would cross another label or a note's dot is skipped.
+  function placeLabels(cands, drawn) {
+    cands.sort((m, k) => k.pri - m.pri || (m.n.id < k.n.id ? -1 : 1));
+    const placed = [], hit = (x, y, w, hh, own, soft) => {
+      for (const b of placed) if (x < b.x + b.w && x + w > b.x && y < b.y + b.h && y + hh > b.y) return true;
+      if (!soft) for (const d of drawn) if (d.id !== own && x < d.X + d.r + 1 && x + w > d.X - d.r - 1 && y < d.Y + d.r + 1 && y + hh > d.Y - d.r - 1) return true;
+      return false; };
+    ctx.textAlign = "left"; ctx.textBaseline = "alphabetic"; ctx.lineJoin = "round";
+    for (const c of cands) {
+      ctx.font = `${c.bold ? 600 : 500} 11px ${css.font}`; const w = Math.ceil(ctx.measureText(c.n.id).width) + 2, hh = 13, top = c.pri >= 5e5;
+      const spots = [[c.X - w / 2, c.Y + c.r + 3], [c.X - w / 2, c.Y - c.r - 3 - hh], [c.X + c.r + 4, c.Y - hh / 2], [c.X - c.r - 4 - w, c.Y - hh / 2]];
+      let at = null;
+      for (const [x0, y] of spots) { const x = Math.max(4, Math.min(W - w - 4, x0)); if (!hit(x, y, w, hh, c.n.id, top)) { at = [x, y]; break; } }
+      if (!at && top) at = [Math.max(4, Math.min(W - w - 4, spots[0][0])), spots[0][1]];
+      if (!at) continue;
+      placed.push({ x: at[0], y: at[1], w, h: hh });
+      ctx.globalAlpha = c.op; ctx.lineWidth = 3; ctx.strokeStyle = css.panel; ctx.strokeText(c.n.id, at[0] + 1, at[1] + 10); ctx.fillStyle = css.fg; ctx.fillText(c.n.id, at[0] + 1, at[1] + 10);
+    }
+  }
+  function draw() {
+    ctx.clearRect(0, 0, W, Hh); drawWeb();
+    const focus = fa > .002 ? fNode : null, near = new Set(focus ? [focus.id] : []);
+    if (focus) for (const [a, b] of edges) { if (a === focus.id) near.add(b); if (b === focus.id) near.add(a); }
+    ctx.lineCap = "round";
+    for (const e of [...edgeSt].sort((m, n2) => (m[0] < n2[0] ? -1 : 1)).map((x) => x[1])) { const pa = pos.get(e.x), pb = pos.get(e.y); if (!pa || !pb) continue; const fade = Math.min(pa.o, pb.o, e.o); if (fade < .01) continue;
+      strokeEdge(pa, pb, color(pa.folder), color(pb.folder), !!focus && (e.x === focus.id || e.y === focus.id), fa, fade); }
+    const z = Math.min(1, Math.max(0, (view.k - .55) / .6)), drawn = [], cands = [];
+    for (const p of [...pos.values()].sort((m, n2) => (m.n.id < n2.n.id ? -1 : 1))) { const n = p.n; if (p.o < .01) continue; const r = radius(n) * Math.min(1.3, Math.max(.7, Math.sqrt(view.k))) * (.25 + .75 * p.o), X = sx(p.x), Y = sy(p.y);
+      if (X < -30 || Y < -30 || X > W + 30 || Y > Hh + 30) continue;
+      const isH = hover === n || (selected && selected.id === n.id), isQ = !!q && matches(n), isNear = !!focus && near.has(n.id), big = hubs.has(n.id), dg = deg.get(n.id) || 0;
+      let a = 1; if (focus && !isNear) a = 1 - .87 * fa; if (q && !isQ) a = Math.min(a, .13);
+      ctx.globalAlpha = a * p.o; paintNode(X, Y, r, color(n.folder), isH);
+      if (n.min_read > 1) { ctx.save(); ctx.setLineDash([2, 2]); ctx.lineWidth = 1.2; ctx.strokeStyle = css.mut; ctx.beginPath(); ctx.arc(X, Y, r + 3.5, 0, 7); ctx.stroke(); ctx.restore(); }   // not shared: dashed ring
+      if (isH) { ctx.globalAlpha = p.o; ctx.lineWidth = 1.5; ctx.strokeStyle = css.sel; ctx.beginPath(); ctx.arc(X, Y, r + (n.min_read > 1 ? 6 : 3), 0, 7); ctx.stroke(); }
+      drawn.push({ id: n.id, X, Y, r });
+      if (!p.dead && a > .5 && (isH || isQ || isNear || (!focus && (big ? z > 0 : view.k > 1.25))))
+        cands.push({ n, X, Y, r, pri: isH ? 1e6 : isQ ? 5e5 : isNear ? 4e5 + dg : (big ? 1e5 : 0) + dg, op: (isH || isQ ? 1 : Math.min(1, .25 + z)) * p.o, bold: hover === n }); }
+    placeLabels(cands, drawn);
+    ctx.globalAlpha = 1;
+  }
+
+  // ---- pointer: pan, drag a note, hover, click to open, wheel zoom ----
+  const pick = (ev) => { const r = cv.getBoundingClientRect(), mx = ev.clientX - r.left, my = ev.clientY - r.top; let best = null, bd = 1e9;
+    for (const n of nodes) { const p = pos.get(n.id); if (!p || p.o < .5) continue; const d = (sx(p.x) - mx) ** 2 + (sy(p.y) - my) ** 2, rr = Math.max(touch ? 16 : 10, radius(n) + 4); if (d < rr * rr && d < bd) { bd = d; best = n; } } return best; };
+  cv.onpointerdown = (e) => { touched = true; hintEl.hidden = true; cv.setPointerCapture(e.pointerId); cv.classList.add("grabbing"); drag = { x: e.clientX, y: e.clientY, moved: 0, n: pick(e) }; };
+  cv.onpointermove = (e) => { if (drag) { const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.moved += Math.abs(dx) + Math.abs(dy); drag.x = e.clientX; drag.y = e.clientY;
+      if (drag.n && drag.moved > 4) { const p = pos.get(drag.n.id); if (p) { p.x += dx / view.k; p.y += dy / view.k; p.tx = p.x; p.ty = p.y; } }
+      else if (!drag.n) { view.x += dx / view.k; view.y += dy / view.k; tgt.x = view.x; tgt.y = view.y; } dirty = true; }
+    else { const n = pick(e); if (n !== hover) { hover = n; cv.classList.toggle("pointer", !!n); dirty = true; } } };
+  cv.onpointerleave = () => { hover = null; dirty = true; };
+  cv.onpointerup = (e) => { const d = drag; drag = null; cv.classList.remove("grabbing"); if (d && d.moved < 6) { const n = pick(e); if (n) showNote(n, true); else if (touch && selected) { selected = null; dirty = true; } } };
+  cv.addEventListener("wheel", (e) => { e.preventDefault(); hintEl.hidden = true; const r = cv.getBoundingClientRect(), dy = Math.max(-120, Math.min(120, e.deltaY * (e.deltaMode === 1 ? 33 : 1)));
+    zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(-dy * (e.ctrlKey ? .012 : .0022))); }, { passive: false });
+
+  // ---- the note panel: what the note is, its links at this time, and its entries up to this time ----
+  const LVL = { 1: ["shared", ""], 2: ["trusted and up", "lvl-2"], 3: ["private (core)", "lvl-1"] };
+  const kchars = (n) => (n < 1000 ? `${n} characters` : `${(n / 1000).toFixed(n < 10000 ? 1 : 0)}k characters`);
+  function focusNote(n) { const p = pos.get(n.id); if (p) { touched = true; tgt.k = Math.max(tgt.k, 1.4); tgt.x = -p.x; tgt.y = -p.y; dirty = true; } showNote(n, true); }
+  function showNote(n, scroll) {
+    selected = n; dirty = true;
+    if (scroll && matchMedia("(max-width:900px)").matches) noteBox.closest(".notepanel").scrollIntoView({ block: "nearest", behavior: "smooth" });
+    if (!byId.has(n.id)) { noteBox.innerHTML = `<h3>${esc(n.id)}</h3><p class="path">${esc(n.path)}</p>${empty("This note doesn't exist yet at this point in history.", null, true)}`; return; }
+    const links = edges.filter(([a, b]) => a === n.id || b === n.id).map(([a, b]) => byId.get(a === n.id ? b : a)).filter(Boolean).sort((a, b) => (a.id < b.id ? -1 : 1));
+    const evs = events.filter((e) => e.note === n.path && e.at <= atT).reverse(), [lv, lc] = LVL[n.min_read] || LVL[1];
+    noteBox.innerHTML = `<h3>${esc(n.id)}</h3><p class="path">${esc(n.path)}</p>${n.title ? `<p class="desc">${esc(n.title)}</p>` : ""}
+      <p><span class="chip"><span class="dot fc${slot(n.folder)}"></span> ${esc(n.folder)}</span><span class="chip ${lc}">${lv}</span></p>
+      <dl><dt>Size</dt><dd>${kchars(n.size || 0)}</dd><dt>Created</dt><dd>${when(n.created_at)}</dd><dt>Updated</dt><dd>${when(evs[0]?.at || n.updated_at)}</dd></dl>
+      <h4>Linked notes</h4>${links.length ? `<div class="links">${links.map((m) => `<button class="small" data-go="${esc(m.id)}"><span class="dot fc${slot(m.folder)}"></span>${esc(m.id)}</button>`).join("")}</div>` : empty("No links at this point.", null, true)}
+      <h4>Current state${applied !== last ? " at this point" : ""}</h4><div id="nstate">${empty("Loading…", null, true)}</div>
+      <h4>Entries${applied !== last ? " up to this point" : ""}</h4><div id="nentries"></div>`;
+    noteBox.querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => { const m = byId.get(b.dataset.go); if (m) focusNote(m); }));
+    // Scrubbing the slider re-renders the panel at every step: fetch only once it settles.
+    const ticket = ++noteTicket, at = applied !== last ? atT : null;
+    setTimeout(() => { if (ticket === noteTicket && selected === n) loadNote(n, at, null); }, 150);
+  }
+  let noteTicket = 0;
+  // [[name]] in note text becomes a button to that note when the graph has it at this time.
+  const findNode = (name) => { const k = String(name).trim().toLowerCase(); return byId.get(k) || nodes.find((m) => m.path.toLowerCase() === k || m.id.toLowerCase() === k); };
+  const withLinks = (text) => rich(text, (name) => { const m = findNode(name); return m ? `<a class="wl" href="#graph/${encodeURIComponent(m.id)}" data-go="${esc(m.id)}">${esc(name.trim())}</a>` : null; });
+  // State and every entry with its full text, from the owner API (as of the slider's time); newest first, 50 at a time.
+  async function loadNote(n, at, before) {
+    let d;
+    try { d = await api("GET", `/notes/${encodeURIComponent(n.path)}?limit=50${at ? `&at=${at}` : ""}${before ? `&before=${encodeURIComponent(before)}` : ""}`); }
+    catch (e) { if (selected === n) { const box = $("#nstate"); if (box && !before) box.innerHTML = empty(e.message === "signed out" ? "Signed out." : `Couldn't load this note: ${e.message}`, null, true); } return; }
+    if (selected !== n || !$("#nentries")) return;   // another note was picked meanwhile
+    const wire = (el) => el.querySelectorAll("[data-go]").forEach((b) => (b.onclick = (ev) => { ev.preventDefault(); const m = byId.get(b.dataset.go); if (m) focusNote(m); }));
+    if (!before) { const sb = $("#nstate"); sb.innerHTML = d.state ? `<div class="msg">${withLinks(d.state)}${d.state_by ? `<div class="meta">Set by ${who(d.state_by_name, d.state_by)}</div>` : ""}</div>` : empty("No current state.", null, true); wire(sb); }
+    const box = $("#nentries"); box.querySelector(".more")?.remove();
+    if (!before && !d.entries.length) box.innerHTML = empty("No entries recorded.", null, true);
+    const frag = document.createElement("div");
+    frag.innerHTML = d.entries.map((e) => `<div class="msg"><div class="meta">${esc(fmtT(e.at))} · ${who(e.author_name, e.author)} ${lvlAt(e.provenance)}${e.source ? ` · ${esc(e.source)}` : ""}</div>${withLinks(e.body)}</div>`).join("")
+      + (d.more ? `<div class="row more"><button class="small" id="nmore">Load older entries</button></div>` : "");
+    wire(frag); box.append(...frag.childNodes);
+    if (d.more) $("#nmore").onclick = act(async () => { await loadNote(n, at, d.more.before); });
+  }
+
+  stopView = () => { stopped = true; cancelAnimationFrame(raf); ro.disconnect(); mq.removeEventListener("change", onScheme); };
+  go(last); frame(); prefetch();
+  // #graph/<note> (a [[link]] from a thread or another page) opens with that note selected.
+  const goto = decodeURIComponent(location.hash.split("/")[1] || ""), gm = goto && findNode(goto);
+  if (gm) focusNote(gm); else if (goto) toast(`There is no note called "${goto}".`, "bad");
+}
+
+async function boot() { const r = await raw("GET", "/state"); state = r.j || {}; render(); }
+window.addEventListener("hashchange", () => render());
+boot();

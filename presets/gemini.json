@@ -1,0 +1,35 @@
+{
+  "id": "gemini",
+  "name": "Gemini",
+  "version": 2,
+  "status": "experimental",
+  "instructions_where": "Put it in Gemini's saved instructions (the instructions of a Gem, or its saved info).",
+  "connector": {
+    "auth": "oauth",
+    "dcr": true,
+    "writes": "unknown",
+    "redirect_uris": [
+      "https://oauth-redirect.googleusercontent.com/r/*",
+      "https://oauth-redirect-sandbox.googleusercontent.com/r/*",
+      "https://oauth-redirect-test.googleusercontent.com/r/*",
+      "https://oauth-redirect.googleusercontent.com/a/*",
+      "https://oauth-redirect-sandbox.googleusercontent.com/a/*",
+      "https://oauth-redirect-test.googleusercontent.com/a/*"
+    ],
+    "add_steps": [
+      "gemini.google.com → Settings → Connected Apps → add a custom app (an MCP server); Google moves these menus",
+      "Name: Switchboard {label}; server URL: {connector_url}",
+      "Leave Client ID and Client secret empty",
+      "Connect, then approve with your passkey"
+    ]
+  },
+  "wake": null,
+  "cappable": "none",
+  "mailbox": null,
+  "open_thread_phrase": "open thread {name}",
+  "quirks": [
+    "Experimental: Gemini has not completed a connection to a switchboard yet.",
+    "Google's forum has reports of its sign-in stopping before it asks for a token.",
+    "Google asks for a refresh token that never changes; this server replaces it at each refresh. If Gemini keeps asking you to link again, look there first."
+  ]
+}

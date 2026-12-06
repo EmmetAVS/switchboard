@@ -1,0 +1,15 @@
+{
+  "_comment": "Example only: copy to migrate.json and edit. Old author names (as they appear in entry headers and commit messages) map to this install's agent ids ('main.<label>.<provider>', for example main.personal.claude); 'owner' is you.",
+  "authors": {
+    "old-agent-name": "main.example.claude",
+    "other-old-agent": "main.other.muse",
+    "your-old-name": "owner"
+  },
+  "default_author": "old-agent-name",
+  "log_author_marked": "old-agent-name",
+  "log_author_unmarked": "other-old-agent",
+  "provenance": { "owner": 3, "main.example.claude": 3, "main.other.muse": 2 },
+  "min_read": [["profile", 2], ["people/", 2]],
+  "skip": ["index.md", "README.md", "tools/", "docs/", "mailroom/"],
+  "timezone": "America/Los_Angeles"
+}

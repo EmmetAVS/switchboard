@@ -1,0 +1,10 @@
+{
+  "authors": { "claude-main": "main.personal.claude", "claude": "main.personal.claude", "muse": "main.iggy.muse", "owner-old": "owner", "mailroom": "main.personal.claude" },
+  "default_author": "claude-main",
+  "log_author_marked": "claude-main",
+  "log_author_unmarked": "mailroom",
+  "provenance": { "owner": 3, "main.personal.claude": 3, "main.iggy.muse": 2 },
+  "min_read": [["profile", 2], ["people/", 2]],
+  "skip": ["index.md", "README.md", "tools/", "docs/", "mailroom/"],
+  "timezone": "America/Los_Angeles"
+}

@@ -1,0 +1,29 @@
+{
+  "id": "selfhosted",
+  "name": "Self-hosted model",
+  "version": 1,
+  "status": "experimental",
+  "instructions_where": "Put it in the worker's system prompt or configuration.",
+  "connector": {
+    "auth": "oauth",
+    "dcr": true,
+    "writes": true,
+    "redirect_uris": [
+      "loopback (RFC 8252)"
+    ],
+    "add_steps": [
+      "Run the worker on your machine and give it the connector URL {connector_url}",
+      "Approve its sign-in with your passkey"
+    ]
+  },
+  "wake": null,
+  "cappable": "none",
+  "mailbox": null,
+  "open_thread_phrase": "open thread {name}",
+  "max_trust": 2,
+  "stamp_max": 1,
+  "quirks": [
+    "Self-hosted and abliterated models have no provider safety layer, so by default the account can be at most Trusted and everything it writes is stamped Limited. The owner can change both per account."
+  ],
+  "cost": "free"
+}

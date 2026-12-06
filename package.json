@@ -1,0 +1,30 @@
+{
+  "name": "switchboard",
+  "version": "0.5.0",
+  "private": true,
+  "type": "module",
+  "description": "A switchboard for AI agents across providers and accounts: trust per account, threads as the source of truth, no escalation.",
+  "scripts": {
+    "test": "node test/run.mjs",
+    "typecheck": "tsc --noEmit",
+    "deploy": "wrangler deploy",
+    "build": "wrangler deploy --dry-run --outdir .wrangler/release-build"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.3.0",
+    "@simplewebauthn/server": "14.1.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261101.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.160.0"
+  },
+  "cloudflare": {
+    "bindings": {
+      "SETUP_SECRET": {
+        "description": "Use your password manager to generate a unique random password of at least 24 characters. Save it there and enter it as a Worker secret. It is your setup code and may also protect encrypted data."
+      }
+    }
+  }
+}

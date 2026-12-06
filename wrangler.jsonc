@@ -1,0 +1,14 @@
+{
+  // switchboard. Deploy-button installs get their own D1 database; Workers Builds deploys on push.
+  "name": "agent-switchboard",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public", "enable_request_signal"],
+  "workers_dev": true,
+  "d1_databases": [{ "binding": "DB", "database_name": "switchboard" }],
+  "vars": { "PUBLIC_URL": "auto", "UPSTREAM_REPO": "EmmetAVS/switchboard", "AUTHSERV_ID": "mx.cloudflare.net" },
+  // The base template uses D1 only. Add optional service bindings after setup.
+  "rules": [{ "type": "Text", "globs": ["**/*.sql", "**/*.txt", "**/*.md"], "fallthrough": true }],
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "observability": { "enabled": true }
+}
