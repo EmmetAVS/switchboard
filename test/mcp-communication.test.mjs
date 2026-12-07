@@ -39,6 +39,32 @@ test("correlated deferred questions work over authenticated legacy MCP and the t
   assert.deepEqual((await s.tool("inbox_list")).data.items, []);
 });
 
+test("a resumed coordinator recovers its pending join and handled result in one inbox call", async () => {
+  const { db, e, s, r, sender, recorder, thread, to } = await setup();
+  const { data: pending } = await s.tool("request_send", {
+    thread, to, text: "Review the candidate when ready", idempotency_key: "test-resume-pending",
+  });
+  const { data: completed } = await s.tool("request_send", {
+    thread, to, text: "Confirm the checks finished", idempotency_key: "test-resume-done",
+  });
+  assert.deepEqual((await s.tool("inbox_list", { request_id: pending.request_id })).data.items, []);
+  await r.tool("request_reply", { request_id: completed.request_id, text: "Checks passed" });
+  await s.tool("inbox_ack", { request_id: completed.request_id });
+
+  const resumed = mcp(db, e, sender.token, "/api/mcp/chatgpt-personal", recorder.fire);
+  await resumed.init();
+  const { data } = await resumed.tool("inbox_list", { sent_in_thread: thread });
+  assert.deepEqual(data.items.map(({ request_id, outcome, reply_seq }) => [request_id, outcome, reply_seq]), [
+    [completed.request_id, "replied", 3],
+    [pending.request_id, "pending", undefined],
+  ]);
+  assert.ok(data.items.every(item => !Object.hasOwn(item, "text")));
+  const { data: exact } = await resumed.tool("thread_read", { thread, seq: data.items[0].reply_seq });
+  assert.equal(exact.message.body, "Checks passed");
+  assert.deepEqual((await resumed.tool("inbox_list")).data.items, []);
+  assert.equal(recorder.calls.length, 0);
+});
+
 test("an async intent needs explicit dispatch, which sends a pointer once through the capped wake", async () => {
   const { db, s, r, recorder, thread, to } = await setup();
   await sb.addWake(db, SECRET, {

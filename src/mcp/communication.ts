@@ -27,8 +27,8 @@ export const communicationTools: {
     description: "Answers one request addressed to you. Use outcome 'refused' only when reporting your own refusal. When a provider cannot make this call, the outcome remains unknown.",
     inputSchema: schema({ ...id, text: string, outcome: { type: "string", enum: ["replied", "refused"] } }, ["request_id"]) },
   { name: "inbox_list", perm: "threads.read",
-    description: "Lists your unacknowledged incoming requests and replies to your requests, or looks up an exact request ID. Reading does not acknowledge anything.",
-    inputSchema: schema({ ...id, limit: number }) },
+    description: "Lists your unacknowledged incoming requests and replies, or looks up an exact request ID. To resume coordination, pass sent_in_thread with an exact thread slug to list your sent requests, including pending requests and acknowledged replies. This returns sequence pointers and status without message bodies, newest first, up to 8 per page. Use next_before_seq as before_seq for the next page. Reading does not acknowledge or dispatch requests.",
+    inputSchema: schema({ ...id, limit: number, sent_in_thread: string, before_seq: { type: "integer", minimum: 1 } }) },
   { name: "inbox_ack", perm: "threads.post",
     description: "Acknowledges your inbox item for this request ID. Replies are acknowledged separately from incoming requests.",
     inputSchema: schema(id, ["request_id"]) },
@@ -61,11 +61,16 @@ export async function runCommunicationTool(
         idempotencyKey: required(args, "idempotency_key"), intent,
       }, clock);
     }
-    case "inbox_list":
+    case "inbox_list": {
+      const beforeSeq = args.before_seq;
+      if (beforeSeq !== undefined && typeof beforeSeq !== "number") throw new UserError("before_seq must be a positive integer");
       return listInbox(db, actor, {
         limit: typeof args.limit === "number" ? args.limit : undefined,
         requestId: args.request_id === undefined ? undefined : required(args, "request_id"),
+        sentInThread: args.sent_in_thread === undefined ? undefined : required(args, "sent_in_thread"),
+        beforeSeq,
       }, clock);
+    }
     case "inbox_ack":
       return acknowledgeInbox(db, actor, { requestId: required(args, "request_id") }, clock);
     case "request_reply": {

@@ -71,6 +71,50 @@ test("only an addressed response wakes the wait, lands once, and remains recover
   assert.equal((await sb.waitReply(db, sender, { requestId, timeoutMs: 0 })).response_acknowledged, true);
 });
 
+test("sent history is bounded to the exact thread and the current sender with live visibility", async () => {
+  const { db, sender, recipient, observer, thread, request } = await setup();
+  await db.run("UPDATE threads SET min_trust = 2 WHERE id = ?", thread.id);
+  const first = await sb.sendRequest(db, { ...sender, stamp: 1 }, request);
+  const second = await sb.sendRequest(db, sender, { ...request, idempotencyKey: "request-fixture-2" });
+  const third = await sb.sendRequest(db, sender, { ...request, idempotencyKey: "request-fixture-3" });
+  await sb.replyRequest(db, recipient, { requestId: second.request_id, outcome: "refused" });
+  await sb.acknowledgeInbox(db, sender, { requestId: second.request_id });
+  await sb.sendRequest(db, recipient, { ...request, to: sender.agentId, idempotencyKey: "request-inbound" });
+  const other = await sb.createThread(db, { id: sender.agentId, effective: sender.effective }, { title: "Other coordinator thread" });
+  await sb.sendRequest(db, sender, { ...request, thread: other.slug, idempotencyKey: "request-other-thread" });
+
+  const view = { sentInThread: thread.slug };
+  const page = await sb.listInbox(db, sender, { ...view, limit: 2 });
+  assert.deepEqual(page.items.map(({ request_id, outcome, direction, response_acknowledged }) =>
+    [request_id, outcome, direction, response_acknowledged]), [
+    [third.request_id, "pending", "outgoing", false],
+    [second.request_id, "refused", "outgoing", true],
+  ]);
+  assert.equal(page.next_before_seq, second.request_seq);
+  assert.equal(page.items[1].reply_seq, 4);
+  assert.ok(page.items.every(item => !Object.hasOwn(item, "text")));
+  const older = await sb.listInbox(db, sender, { ...view, beforeSeq: page.next_before_seq });
+  assert.deepEqual(older.items.map(item => item.request_id), [first.request_id]);
+  assert.equal(older.next_before_seq, null);
+  assert.equal(older.min_provenance, 1);
+  assert.deepEqual((await sb.listInbox(db, observer, view)).items, []);
+  assert.equal((await sb.listInbox(db, recipient, view)).items.length, 1);
+  assert.equal((await sb.listInbox(db, sender, { sentInThread: thread.title })).items.length, 0);
+
+  await db.run("UPDATE threads SET archived_at = 1 WHERE id = ?", thread.id);
+  assert.equal((await sb.listInbox(db, sender, view)).items.length, 3, "archived visible history remains readable");
+  await db.run("INSERT INTO grants (gid, account_id, client_id, cap, created_at) VALUES ('limited-sender', ?, 'test', 1, 1)", sender.accountId);
+  assert.deepEqual((await sb.listInbox(db, { ...sender, gid: "limited-sender" }, view)).items, []);
+  await db.run("UPDATE threads SET min_trust = 3 WHERE id = ?", thread.id);
+  assert.deepEqual((await sb.listInbox(db, sender, view)).items, []);
+  await db.run("UPDATE threads SET min_trust = 2 WHERE id = ?", thread.id);
+  await db.run("UPDATE grants SET revoked_at = 2 WHERE gid = ?", sender.gid);
+  assert.deepEqual((await sb.listInbox(db, sender, view)).items, []);
+  await assert.rejects(sb.listInbox(db, sender, { ...view, requestId: first.request_id }), /request_id or sent_in_thread/);
+  await assert.rejects(sb.listInbox(db, sender, { beforeSeq: 1 }), /requires sent_in_thread/);
+  await assert.rejects(sb.listInbox(db, sender, { ...view, beforeSeq: 1.5 }), /positive integer/);
+});
+
 test("wait checks revocation and visibility between polls and honors cancellation", async () => {
   const { db, sender, thread, request } = await setup();
   const { request_id: requestId } = await sb.sendRequest(db, sender, request);

@@ -183,8 +183,27 @@ export async function replyRequest(db: Sql, actor: CommunicationActor, input: { 
   return { ...envelope(row, t), ...safety(row) };
 }
 
-export async function listInbox(db: Sql, actor: CommunicationActor, input: { limit?: number; requestId?: string } = {}, clock: () => number = now) {
+export async function listInbox(db: Sql, actor: CommunicationActor, input: {
+  limit?: number; requestId?: string; sentInThread?: string; beforeSeq?: number;
+} = {}, clock: () => number = now) {
   const t = clock(), limit = Math.max(1, Math.min(INBOX_LIMIT, Math.floor(Number(input.limit) || INBOX_LIMIT)));
+  if (input.sentInThread !== undefined) {
+    if (input.requestId !== undefined) throw new UserError("use request_id or sent_in_thread");
+    if (input.beforeSeq !== undefined && (!Number.isSafeInteger(input.beforeSeq) || input.beforeSeq < 1)) {
+      throw new UserError("before_seq must be a positive integer");
+    }
+    const rows = await db.all<RequestRow>(`${REQUEST_ROWS}
+        WHERE p.id = c.sender_id AND t.slug = ?10 AND q.thread_id = t.id AND (?11 IS NULL OR q.seq < ?11)
+        ORDER BY q.seq DESC LIMIT ?12`,
+      ...principal(actor, t), input.sentInThread, input.beforeSeq ?? null, limit);
+    // A full page offers another read, including when it happens to be the last page.
+    return {
+      items: rows.map(row => ({ ...envelope(row, t), direction: "outgoing" as const })),
+      next_before_seq: rows.length === limit ? rows[rows.length - 1].request_seq : null,
+      min_provenance: minLevel(...rows.map(provenance)), core_only: rows.some(row => row.thread_level === 3),
+    };
+  }
+  if (input.beforeSeq !== undefined) throw new UserError("before_seq requires sent_in_thread");
   const rows = input.requestId
     ? await db.all<RequestRow>(`${REQUEST_ROWS} WHERE c.id = ?10 AND (p.id = c.recipient_id OR c.reply_mid IS NOT NULL)`,
         ...principal(actor, t), input.requestId)
