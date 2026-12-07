@@ -9,9 +9,10 @@ const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 export const LABELS = { secrets: "agent-switchboard/secrets-v1", claim: "agent-switchboard/install-claim-v1", docLink: "agent-switchboard/doc-link-v1", rootCheck: "agent-switchboard/root-check-v1" } as const;
 
 /** The encryption root, or a function that resolves it on first use (so requests that never encrypt never read it). */
-export type Master = string | ((use?: "read" | "write") => Promise<string>);
+type RootUse = "read" | "write" | "sign";
+export type Master = string | ((use?: RootUse) => Promise<string>);
 
-async function hkdfBase(m: Master, use: "read" | "write" = "read"): Promise<CryptoKey> {
+async function hkdfBase(m: Master, use: RootUse = "read"): Promise<CryptoKey> {
   const master = typeof m === "function" ? await m(use) : m;
   if (!master || master.length < 20) throw new Error("the encryption root is missing (SETUP_SECRET or secrets_root)");
   return crypto.subtle.importKey("raw", enc.encode(master), "HKDF", false, ["deriveKey", "deriveBits"]);
@@ -61,7 +62,7 @@ async function decryptSecret(master: Master, name: string, ciphertext: string) {
 
 /** HMAC key that signs document download links: its own derivation, so a link can't be confused with anything else. */
 export async function docLinkKey(master: Master, use: "sign" | "verify"): Promise<CryptoKey> {
-  return crypto.subtle.deriveKey(params(LABELS.docLink), await hkdfBase(master), { name: "HMAC", hash: "SHA-256", length: 256 }, false, [use]);
+  return crypto.subtle.deriveKey(params(LABELS.docLink), await hkdfBase(master, use === "sign" ? "sign" : "read"), { name: "HMAC", hash: "SHA-256", length: 256 }, false, [use]);
 }
 
 export const setupSecretOk = (s: unknown): s is string => typeof s === "string" && s.length >= 20;
@@ -92,8 +93,17 @@ export function masterFrom({ SETUP_SECRET }: { SETUP_SECRET?: string }, db: Sql,
       "SELECT (SELECT key FROM secrets_root WHERE id = 1) AS root, (SELECT verifier FROM setup_root_check WHERE id = 1) AS verifier");
     let key = state?.root;
     if (!key) {
-      if (!setupSecretOk(SETUP_SECRET)) throw rootUnavailable();
-      if (!state?.verifier && use === "read") return SETUP_SECRET;
+      if (!setupSecretOk(SETUP_SECRET)) {
+        if (use !== "read" && !state?.verifier) {
+          const eligibility = await db.first<{ canBegin: number }>(
+            "SELECT EXISTS (SELECT 1 FROM owner_passkeys) AND NOT EXISTS (SELECT 1 FROM secrets) AS canBegin");
+          if (eligibility?.canBegin) {
+            throw new UserError("No encryption root is configured. If this installation has never had a SETUP_SECRET or used encryption, add a new SETUP_SECRET Worker secret. Otherwise restore the original secret or D1 root from backup.", "not_configured");
+          }
+        }
+        throw rootUnavailable();
+      }
+      if (!state?.verifier && use !== "write") return SETUP_SECRET;
 
       const verifier = await deriveVerifier(SETUP_SECRET, LABELS.rootCheck);
       let expected = state?.verifier;

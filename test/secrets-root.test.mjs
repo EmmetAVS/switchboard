@@ -39,6 +39,34 @@ test("a legacy setup-secret install validates its key before pinning on a write"
   assert.equal(await sb.getSecret(db, original, "wake:new"), "synthetic-new");
 });
 
+test("a previously claimed legacy email-only install can explicitly configure its first root", async () => {
+  const db = await freshDb(), rp = sb.rpFrom(URL_);
+  const passkey = await virtualPasskey({ rpId: rp.id, origin: rp.origin });
+  const clock = Date.now();
+  const claim = await sb.registrationOptions(db, rp, "claim", clock);
+  // Model a legacy claim that finished without initializing a root.
+  await sb.storeCredential(db, rp, "claim", {
+    challenge_id: claim.challenge_id, response: await passkey.register(claim.options),
+  }, clock);
+
+  const item = { k: "docs/fixture/1-aabbccdd.txt", n: "example.txt", t: "text/plain" };
+  const guidance = /If this installation has never had a SETUP_SECRET or used encryption, add a new SETUP_SECRET/;
+  await assert.rejects(sb.masterFrom({}, db)(), /Restore the original SETUP_SECRET/);
+  await assert.rejects(sb.putSecret(db, sb.masterFrom({}, db), "wake:first", "synthetic"), guidance);
+  await assert.rejects(sb.signLink(sb.masterFrom({}, db), item, clock), guidance);
+  assert.equal(await db.first("SELECT * FROM secrets_root"), null);
+  assert.equal(await db.first("SELECT * FROM setup_root_check"), null);
+
+  const configured = sb.masterFrom({ SETUP_SECRET: SECRET }, db);
+  const link = await sb.signLink(configured, item, clock);
+  assert.ok(await sb.verifyLink(configured, link, clock));
+  assert.equal(await db.first("SELECT * FROM setup_root_check"), null);
+  await sb.putSecret(db, configured, "wake:first", "synthetic");
+  assert.ok(await db.first("SELECT 1 FROM setup_root_check"));
+  assert.equal(await sb.getSecret(db, configured, "wake:first"), "synthetic");
+  await assert.rejects(sb.signLink(sb.masterFrom({}, db), item, clock), /Restore the original SETUP_SECRET/);
+});
+
 test("the download handler skips key resolution when document storage is disabled", async () => {
   let resolved = false;
   const key = async () => { resolved = true; throw new Error("key unavailable"); };

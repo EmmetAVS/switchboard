@@ -80,7 +80,7 @@ For email, use a custom domain in Cloudflare and choose the final sign-in addres
 
 Document uploads and automatic export files require a private R2 bucket bound as `DOCS` in the installation’s Wrangler config. R2 requires a separate subscription with included usage and possible charges. Check its terms before enabling it. [Cloudflare R2 setup](https://developers.cloudflare.com/r2/get-started/)
 
-Email-only claims without a setup secret create a permanent encryption root in D1. Back up that database through Cloudflare. The app’s data export omits encryption roots and credentials. Existing D1-backed installations keep their original root.
+Email-only claims without a setup secret create a permanent encryption root in D1. Back up that database through Cloudflare. The app’s data export omits encryption roots and credentials. Existing D1-backed installations keep their original root. If an older email-only installation never had a setup secret and never stored an encrypted wake credential or issued a signed download link, add a new random `SETUP_SECRET` Worker secret in Cloudflare before using those features. If it previously used encryption, restore its original secret or D1 root.
 
 ### 8. Email recovery (optional)
 
