@@ -16,6 +16,8 @@ Switchboard connects the person's AI apps (Claude, ChatGPT, Muse, a model on the
 
 ## The steps
 
+Before deploying, confirm the AI app accepts a remote MCP connector on the person’s plan and that their workspace allows it. Check the provider’s requirements for any write access they need. [Claude connector requirements](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) · [ChatGPT connector requirements](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
+
 ### 1. Deploy
 
 In a GitHub and Cloudflare account you control, use **Deploy to Cloudflare** from the Switchboard README. Use a password manager to generate a unique random password of at least 24 characters. Save it and enter it as the Worker secret `SETUP_SECRET`. Use a field labeled **Secret**. If the deploy form does not show one, open the Worker in Cloudflare and use **Settings → Variables and Secrets → Add → Secret** after deploying. The D1-only setup uses the Cloudflare Free plan within its limits. [Cloudflare’s Deploy button guide](https://developers.cloudflare.com/workers/platform/deploy-buttons/) · [Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
@@ -48,7 +50,7 @@ On the account's card press **Connect**, copy the connector URL, and follow the 
 
 The approval page says exactly which account (and limit) the app will act as. If it says "No Connect is open", press Reopen only if the person just added that connector.
 
-**Check it works:** in the app, say "open thread hello", then "post: it works". The thread appears under Threads.
+**Check the connection.** If the app can write, ask it to create a shared thread called “First handoff” and post one sentence. Confirm it under **Threads**. For Limited access or a provider that allows reading only, ask the app to list shared Switchboard threads. An empty list is expected on a new instance. If a shared thread already exists, ask the app to open it. Keep the existing access level if a write is denied and use the read check if reading is available.
 
 ## Optional features
 
