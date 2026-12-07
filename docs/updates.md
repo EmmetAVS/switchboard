@@ -8,22 +8,26 @@ The release signing identity is `switchboard-release`. The [OpenSSH public key](
 
 Before trusting the key, confirm its fingerprint with the maintainer through a separate channel you already trust. A key and fingerprint obtained only from an unverified release do not establish its authenticity. Stop if the maintainer cannot confirm the fingerprint.
 
-From a Git clone of the official public upstream, set `release_fingerprint` to the value confirmed through that channel. These commands validate the key and allowed-signers entry, fetch the specific tag, and check its signature. Use the intended release tag if you are verifying a later version.
+Use Git 2.34 or newer with OpenSSH’s `ssh-keygen` installed. In a clone of the official public upstream, set the release tag, full release commit hash, and fingerprint to the values confirmed through the maintainer’s trusted channel. When updating an existing installation, confirm that the intended version is newer than the version you are running. Stop if the maintainer names a different version or commit, or if the update would downgrade your installation.
 
 ```sh
 release_tag=v0.5.0
+release_commit='REPLACE_WITH_MAINTAINER_CONFIRMED_FULL_COMMIT_HASH'
 release_fingerprint='SHA256:lM8nKaEOn3PbS/apD9/Md+mEYFFemGudaSIcweCjE4I'
+release_ref="refs/tags/$release_tag"
 verify_dir=$(mktemp -d) &&
   test "$(ssh-keygen -E sha256 -lf .switchboard/release-signing.pub | awk '{ print $2 }')" = "$release_fingerprint" &&
   awk 'NR == 1 { print "switchboard-release namespaces=\"git\" " $1 " " $2 }' \
     .switchboard/release-signing.pub > "$verify_dir/allowed_signers" &&
   cmp -s "$verify_dir/allowed_signers" .switchboard/allowed_signers &&
-  git fetch --no-tags origin "refs/tags/$release_tag:refs/tags/$release_tag" &&
+  git fetch --no-tags origin "$release_ref:$release_ref" &&
   git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$verify_dir/allowed_signers" \
-    verify-tag "$release_tag"
+    verify-tag "$release_ref" &&
+  test "$(git cat-file tag "$release_ref" | awk '/^$/ { exit } /^tag / { print substr($0, 5) }')" = "$release_tag" &&
+  test "$(git rev-parse --verify "${release_ref}^{commit}")" = "$release_commit"
 ```
 
-Proceed only if the commands succeed and Git reports a good signature for `switchboard-release` with the expected fingerprint. Review the source referenced by that verified tag.
+Proceed only if the commands succeed and Git reports a good signature for `switchboard-release` with the expected fingerprint. These checks verify the signer, the annotated tag’s embedded name, and the commit it ultimately references. Review that exact commit before you deploy.
 
 ## Review and deploy the update
 
