@@ -260,8 +260,9 @@ export async function verifyLink(master: Master, token: string, t: number): Prom
 }
 export async function serveDownload(bucket: DocsBucket | null | undefined, master: Master, token: string, t = now()): Promise<Response> {
   const notFound = () => new Response(JSON.stringify({ error: "not_found" }), { status: 404, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+  if (!bucket) return notFound();
   const p = await verifyLink(master, token, t);
-  if (!p || !bucket) return notFound();
+  if (!p) return notFound();
   const o = await bucket.get(p.k); if (!o) return notFound();
   const safe = p.n.replace(/[^\w.\- ]+/g, "_");
   return new Response(o.body, { headers: { "content-type": /html?$/.test(extOf(p.n)) ? "application/octet-stream" : p.t || "application/octet-stream",

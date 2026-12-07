@@ -55,6 +55,7 @@ export const EXPORT_EXCLUDED: Record<string, string> = {
   recovery_codes: "credentials", owner_sessions: "credentials", owner_challenges: "transient sign-in state",
   mcp_sessions: "transient", oauth_pending: "transient", connect_intents: "transient",
   secrets_root: "the install's generated encryption key: never exported, downloaded or returned by any API",
+  setup_root_check: "a verifier bound to the install's Worker secret, kept out of data exports",
   owner_codes: "one-time sign-in codes (hashed)", recovery_requests: "sign-in recovery state (hashed tokens)",
 };
 

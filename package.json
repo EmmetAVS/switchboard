@@ -23,7 +23,7 @@
   "cloudflare": {
     "bindings": {
       "SETUP_SECRET": {
-        "description": "Use your password manager to generate a unique random password of at least 24 characters. Save it there and enter it as a Worker secret. It is your setup code and may also protect encrypted data."
+        "description": "Use your password manager to generate a unique random password of at least 24 characters. Save it there and enter it as a Worker secret. This is both your setup code and your encryption root. Keep it unchanged after claiming."
       }
     }
   }

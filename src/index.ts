@@ -18,8 +18,7 @@ import SETUP_GUIDE from "../docs/setup-guide.md";
 export interface Env {
   DB: D1Database;
   PUBLIC_URL: string;          // e.g. https://switchboard.example.com, or "auto": pinned to the URL the owner claims the install on
-  SETUP_SECRET?: string;       // optional secret. Installs from before the setup redesign have it: their encryption root, and the
-                               // "setup code" that claims a workers.dev install without email. New installs use a generated root in D1.
+  SETUP_SECRET?: string;       // setup code and permanent encryption root for the basic installer; email-only claims can use a D1 root
   DOCS?: R2Bucket;             // R2 bucket for the docs store (files); without it the docs tools say so
   EMAIL?: SendEmail;           // Cloudflare send_email binding (owner mail; outside mail with Email Sending)
   RESEND_API_KEY?: string;     // optional SECRET: outside mail (Muse) through Resend

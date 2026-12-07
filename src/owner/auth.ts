@@ -2,9 +2,9 @@
 // an emailed code (owner/email.ts) or, on a workers.dev install, with the setup code (SETUP_SECRET); either stops working
 // once a passkey exists. Recovery is by email after a 24-hour wait (owner/email.ts), or instantly with optional backup codes.
 import { generateRegistrationOptions, verifyRegistrationResponse, generateAuthenticationOptions, verifyAuthenticationResponse } from "@simplewebauthn/server";
-import type { Sql } from "../storage/sql";
+import type { Sql, Stmt } from "../storage/sql";
 import { auditStmt } from "../core/audit";
-import { claimVerifier, timingSafeEqualHex } from "../core/secrets";
+import { claimVerifier, rootOnClaim, timingSafeEqualHex } from "../core/secrets";
 import { now, randomId, UserError } from "../core/ids";
 
 export const SESSION_MS = 12 * 3600_000, STEPUP_MS = 5 * 60_000, CHALLENGE_MS = 5 * 60_000;
@@ -67,7 +67,7 @@ export async function registrationOptions(db: Sql, rp: Rp, kind: string, t: numb
   return { challenge_id: await saveChallenge(db, kind, options.challenge, t), options };
 }
 
-export async function storeCredential(db: Sql, rp: Rp, kind: string, input: { challenge_id: string; response: any; label?: string }, t: number, onlyIfFirst = false) {
+export async function storeCredential(db: Sql, rp: Rp, kind: string, input: { challenge_id: string; response: any; label?: string }, t: number, claimRoot?: Stmt) {
   const challenge = await takeChallenge(db, input.challenge_id, kind, t);
   let v;
   try { v = await verifyRegistrationResponse({ response: input.response, expectedChallenge: challenge, expectedOrigin: rp.origin, expectedRPID: rp.id, requireUserVerification: true }); }
@@ -76,17 +76,25 @@ export async function storeCredential(db: Sql, rp: Rp, kind: string, input: { ch
   const cred = v.registrationInfo.credential;
   // The first passkey claims the install: inserted only if none exists, in one statement, so two half-finished claims
   // (two emails, or an email and a setup code) can't both win.
-  const r = await db.run(`INSERT INTO owner_passkeys (id, public_key, counter, transports, label, rp_id, created_at) SELECT ?, ?, ?, ?, ?, ?, ?${onlyIfFirst ? " WHERE NOT EXISTS (SELECT 1 FROM owner_passkeys)" : ""}`,
-    cred.id, b64u(cred.publicKey), cred.counter, JSON.stringify(cred.transports ?? input.response?.response?.transports ?? []), String(input.label || "passkey").slice(0, 60), rp.id, t);
-  if (r.changes !== 1) throw new UserError("this switchboard is already claimed", "conflict");
+  const insert = "INSERT INTO owner_passkeys (id, public_key, counter, transports, label, rp_id, created_at) SELECT ?, ?, ?, ?, ?, ?, ?";
+  const values = [cred.id, b64u(cred.publicKey), cred.counter, JSON.stringify(cred.transports ?? input.response?.response?.transports ?? []), String(input.label || "passkey").slice(0, 60), rp.id, t];
+  if (claimRoot) {
+    const [inserted] = await db.batch([
+      { sql: insert + " WHERE NOT EXISTS (SELECT 1 FROM owner_passkeys) RETURNING id", params: values },
+      claimRoot,
+    ]);
+    if (!inserted.length) throw new UserError("this switchboard is already claimed", "conflict");
+  } else {
+    await db.run(insert, ...values);
+  }
   return cred.id;
 }
 
 /** Finishes the claim: stores the first passkey, makes 10 recovery codes (returned once), starts a session. */
-export async function claimFinish(db: Sql, rp: Rp, input: { challenge_id: string; response: any; label?: string }, clock: () => number = now) {
+export async function claimFinish(db: Sql, rp: Rp, setupSecret: string, input: { challenge_id: string; response: any; label?: string }, clock: () => number = now) {
   const t = clock();
   if (await isClaimed(db)) throw new UserError("this switchboard is already claimed", "conflict");
-  await storeCredential(db, rp, "claim", input, t, true);
+  await storeCredential(db, rp, "claim", input, t, await rootOnClaim(setupSecret, t));
   const codes = Array.from({ length: RECOVERY_CODES }, () => randomId(10).replace(/[^A-Za-z0-9]/g, "x").slice(0, 12).toUpperCase().replace(/(.{4})(?=.)/g, "$1-"));
   await db.batch([
     ...(await Promise.all(codes.map(async (c) => ({ sql: "INSERT INTO recovery_codes (code_hash, created_at) VALUES (?, ?)", params: [await sha(c), t] })))),

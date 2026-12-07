@@ -81,7 +81,7 @@ test("synthetic schema 17 upgrades once with foreign keys active and keeps exist
   await sb.postMessage(db, thread, { author: "owner", provenance: 3, body: "Fixture only" });
   const task = await sb.createTask({db}, {kind: "owner"}, {assignee: "main.fixture.claude", title: "Fixture task", text: "Synthetic task"});
   sb.resetMigrationCache();
-  assert.deepEqual(await Promise.all([sb.migrate(db), sb.migrate(db)]), [19, 19]);
+  assert.deepEqual(await Promise.all([sb.migrate(db), sb.migrate(db)]), [sb.LATEST, sb.LATEST]);
   assert.equal((await db.first("SELECT COUNT(*) AS n FROM schema_version WHERE version = 18")).n, 1);
   assert.equal((await db.first("SELECT COUNT(*) AS n FROM schema_version WHERE version = 19")).n, 1);
   assert.equal((await db.first("SELECT body FROM messages WHERE thread_id = ?", thread.id)).body, "Fixture only");

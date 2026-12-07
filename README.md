@@ -11,7 +11,7 @@ You need a GitHub account, a Cloudflare account, a browser that supports passkey
 3. Open **Accounts**, add one app, and choose **Trusted** for the first shared-thread exercise. Choose **Limited** if the app only needs to read shared threads. Select **Connect**, then follow the instructions for your app. Approve the matching account and address with your passkey.
 4. Ask the connected app to create a thread called “First handoff” and post one sentence. Verify it under **Threads**. If your app can only read, create a thread in the dashboard and ask the app to read it.
 
-Cloudflare uses the repository you choose during deployment and connects it to your Worker. Review changes before merging or pushing to that repository. Keep `SETUP_SECRET` unchanged across updates and restores because it may protect encrypted settings and credentials.
+Cloudflare uses the repository you choose during deployment and connects it to your Worker. Review changes before merging or pushing to that repository. Keep the original `SETUP_SECRET` unchanged after setup. It protects stored wake credentials and document links on setup-code installs. If it goes missing or changes, restore the original value in Cloudflare to resume those operations.
 
 [Setup and recovery](docs/setup-guide.md) · [Hand off a project](docs/handoff.md) · [Optional features](docs/setup-guide.md#optional-features)
 

@@ -1,5 +1,4 @@
-// The generated encryption root (SETUP-REDESIGN.md B1.4, decided 2026-11-30): made on first use when there is no
-// SETUP_SECRET, kept in D1, and NEVER in the nightly export, any owner download, or any owner API response.
+// Existing D1 roots and the verifier for setup-secret claims stay private. Email-only claims create a D1 root.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { sb, freshDb, SECRET, memBucket } from "./helpers.mjs";
@@ -7,32 +6,51 @@ import { virtualPasskey } from "./webauthn.mjs";
 
 const URL_ = "https://sb.example.test";
 
-test("which root: an existing D1 root wins; else SETUP_SECRET (no row is made); else one is generated, once", async () => {
+test("root resolution needs the original setup secret or an existing D1 root", async () => {
   const db = await freshDb();
-  const withSecret = sb.masterFrom({ SETUP_SECRET: SECRET }, db);
-  assert.equal(await withSecret(), SECRET);
-  assert.ok(!(await db.first("SELECT * FROM secrets_root")), "production never gets a generated root");
-  const m1 = sb.masterFrom({}, db), m2 = sb.masterFrom({}, db);
-  const [a, b] = await Promise.all([m1(), m2()]);
-  assert.equal(a, b, "two racing first uses agree on one root"); assert.ok(a.length >= 40);
-  assert.equal((await db.first("SELECT COUNT(*) AS n FROM secrets_root")).n, 1);
-  assert.equal(await sb.masterFrom({ SETUP_SECRET: SECRET }, db)(), a, "a SETUP_SECRET added later doesn't orphan what the root encrypted");
-  // what was encrypted under it decrypts under it, and only under it
-  await sb.putSecret(db, m1, "wake:t", "fire-token-123");
-  assert.equal(await sb.getSecret(db, sb.masterFrom({}, db), "wake:t"), "fire-token-123");
-  await assert.rejects(sb.getSecret(db, SECRET, "wake:t"));
+  await assert.rejects(sb.masterFrom({}, db)(), { code: "not_configured" });
+  assert.equal(await sb.masterFrom({ SETUP_SECRET: SECRET }, db)(), SECRET);
+  const legacy = sb.masterFrom({ SETUP_SECRET: SECRET }, db);
+  const token = await sb.signLink(legacy, { k: "docs/fixture/1-aabbccdd.txt", n: "example.txt", t: "text/plain" }, Date.now());
+  assert.ok(await sb.verifyLink(legacy, token, Date.now()));
+  assert.equal(await db.first("SELECT * FROM secrets_root"), null);
+  assert.equal(await db.first("SELECT * FROM setup_root_check"), null);
+
+  const generated = "legacy-d1-root-fixture-only-do-not-use";
+  await db.run("INSERT INTO secrets_root (id, key, created_at) VALUES (1, ?, 0)", generated);
+  await sb.putSecret(db, sb.masterFrom({}, db), "wake:t", "synthetic-data");
+  const withLaterSecret = sb.masterFrom({ SETUP_SECRET: SECRET }, db);
+  assert.equal(await withLaterSecret(), generated);
+  assert.equal(await sb.getSecret(db, withLaterSecret, "wake:t"), "synthetic-data");
+  assert.equal(await db.first("SELECT * FROM setup_root_check"), null);
+});
+
+test("a legacy setup-secret install validates its key before pinning on a write", async () => {
+  const db = await freshDb();
+  await sb.putSecret(db, SECRET, "wake:legacy", "synthetic-existing");
+  await assert.rejects(sb.putSecret(db, sb.masterFrom({}, db), "wake:new", "missing"), { code: "not_configured" });
+  await assert.rejects(sb.putSecret(db, sb.masterFrom({ SETUP_SECRET: "changed-setup-secret-fixture-value" }, db), "wake:new", "changed"), { code: "not_configured" });
+  assert.equal(await db.first("SELECT * FROM setup_root_check"), null);
+  assert.equal(await db.first("SELECT * FROM secrets_root"), null);
+  const original = sb.masterFrom({ SETUP_SECRET: SECRET }, db);
+  await sb.putSecret(db, original, "wake:new", "synthetic-new");
+  assert.ok(await db.first("SELECT 1 FROM setup_root_check"));
+  assert.equal(await sb.getSecret(db, original, "wake:legacy"), "synthetic-existing");
+  assert.equal(await sb.getSecret(db, original, "wake:new"), "synthetic-new");
+});
+
+test("the download handler skips key resolution when document storage is disabled", async () => {
+  let resolved = false;
+  const key = async () => { resolved = true; throw new Error("key unavailable"); };
+  const result = await sb.serveDownload(null, key, "unused");
+  assert.equal(result.status, 404);
+  assert.equal(resolved, false);
 });
 
 test("the generated root is in no export file, no owner download and no owner API response", async () => {
   const db = await freshDb(), bucket = memBucket();
   let t = Date.UTC(2026, 11, 1, 11); const clock = () => t;
-  const root = await sb.masterFrom({}, db)();
   const env = { PUBLIC_URL: URL_, MASTER: sb.masterFrom({}, db), OWNER_EMAIL: "me2@home.test" };
-  // give every page something to show: an account, an agent, a wake (encrypted), a doc, a note, the owner
-  await sb.createAccount(db, { provider: "claude", label: "personal", trust: 3 });
-  await sb.addWake(db, env.MASTER, { agentId: "main.personal.claude", cap: null, target: "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire", token: "tok-abc" });
-  await sb.createNote(db, { id: "owner", effective: 3, provenance: 3 }, { path: "concepts/a", description: "A", body: "x" });
-  await sb.storeDoc({ db, bucket, clock }, { id: "owner", effective: 3, provenance: 3, canPrivate: true }, { name: "d.txt", bytes: new TextEncoder().encode("doc"), minRead: 3 });
   const pk = await virtualPasskey({ rpId: "sb.example.test", origin: URL_ });
   const mail = { domain: null, outside: null, send: async () => ({}) };
   const deps = { db, env, publicUrl: URL_, mail, fire: async () => new Response("{}"), clock, version: "0.6.0", docs: bucket };
@@ -47,6 +65,14 @@ test("the generated root is in no export file, no owner download and no owner AP
   const s2 = JSON.parse((await call("POST", "/claim/email/start", { email: "me2@home.test" })).text);
   const v = JSON.parse((await call("POST", "/claim/email/verify", { id: s2.id, code: /code: (\d{6})/.exec(sent[0].text)[1] })).text);
   assert.equal((await call("POST", "/claim/email/finish", { ticket: v.ticket, challenge_id: v.challenge_id, response: await pk.register(v.options) })).status, 200);
+  const root = await env.MASTER();
+  assert.ok(await db.first("SELECT 1 FROM secrets_root"));
+  assert.equal(await db.first("SELECT * FROM setup_root_check"), null);
+  // give every page something to show: an account, an agent, a wake (encrypted), a doc, a note, the owner
+  await sb.createAccount(db, { provider: "claude", label: "personal", trust: 3 });
+  await sb.addWake(db, env.MASTER, { agentId: "main.personal.claude", cap: null, target: "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire", token: "tok-abc" });
+  await sb.createNote(db, { id: "owner", effective: 3, provenance: 3 }, { path: "concepts/a", description: "A", body: "x" });
+  await sb.storeDoc({ db, bucket, clock }, { id: "owner", effective: 3, provenance: 3, canPrivate: true }, { name: "d.txt", bytes: new TextEncoder().encode("doc"), minRead: 3 });
   // run a whole night's export (asked for right after the claim, while the passkey check is fresh)
   assert.equal((await call("POST", "/export/run")).status, 200);
   for (let n = 1; n <= 400; n++) {

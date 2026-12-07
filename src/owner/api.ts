@@ -55,7 +55,7 @@ const secure = (d: OwnerDeps) => d.publicUrl.startsWith("https://");
 // Claim: by an emailed code on your own domain (SETUP-REDESIGN.md B1), or by the setup code (SETUP_SECRET) on any install
 // that has one, e.g. workers.dev. Recovery: by email after a 24-hour wait, or instantly with a backup code.
 const secretOk = (d: OwnerDeps) => setupSecretOk(d.env.SETUP_SECRET);
-const ed = (d: OwnerDeps): email.EmailDeps => ({ db: d.db, mail: d.mail?.canSend === false ? null : d.mail, publicUrl: d.publicUrl, clock: d.clock, pinnedOwner: email.pinnedOwnerOf(d.env.OWNER_EMAIL) });
+const ed = (d: OwnerDeps): email.EmailDeps => ({ db: d.db, mail: d.mail?.canSend === false ? null : d.mail, publicUrl: d.publicUrl, clock: d.clock, pinnedOwner: email.pinnedOwnerOf(d.env.OWNER_EMAIL), setupSecret: d.env.SETUP_SECRET });
 const cookieVal = (req: Request, name: string) => new RegExp(`(?:^|;\\s*)${name}=([A-Za-z0-9_-]{20,})`).exec(req.headers.get("cookie") || "")?.[1] ?? null;
 const recoverCookie = (v: string, d: OwnerDeps) => `${email.RECOVER_COOKIE}=${v}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${8 * 86400}${secure(d) ? "; Secure" : ""}`;
 on("GET", "/state", async ({ deps, s, req }) => {
@@ -75,7 +75,9 @@ on("POST", "/claim/start", async ({ deps, body, ip }) => !secretOk(deps)
   ? (() => { throw new UserError("this switchboard has no setup code. Use email sign-in on your own domain, or add a Worker secret named SETUP_SECRET (20+ characters) in Cloudflare: Workers & Pages, this Worker, Settings, Variables and Secrets.", "not_configured"); })()
   : auth.claimStart(deps.db, rp(deps), deps.env.SETUP_SECRET!, { secret: body.secret, ip }, deps.clock), { auth: "none" });
 on("POST", "/claim/finish", async ({ deps, body }) => {
-  const r = await auth.claimFinish(deps.db, rp(deps), body, deps.clock);
+  const secret = deps.env.SETUP_SECRET;
+  if (!setupSecretOk(secret)) throw new UserError("Restore the SETUP_SECRET Worker secret to finish claiming.", "not_configured");
+  const r = await auth.claimFinish(deps.db, rp(deps), secret, body, deps.clock);
   return json({ recovery_codes: r.recovery_codes }, 200, { "set-cookie": auth.sessionCookie(r.session, secure(deps)) });
 }, { auth: "none" });
 on("POST", "/claim/email/start", async ({ deps, body, ip }) => email.claimEmailStart(ed(deps), { email: body.email, ip }), { auth: "none" });

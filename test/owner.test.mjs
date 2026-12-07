@@ -48,6 +48,42 @@ test("claim: the setup secret, then a passkey; recovery codes once; can't claim 
   assert.equal((await o2.call("POST", "/claim/finish", { challenge_id: s.j.challenge_id, response: await evil.register(s.j.options) })).status, 403);
 });
 
+test("setup-code claim pins its key and restoration recovers protected operations", async () => {
+  const o = await owner();
+  assert.equal(await o.db.first("SELECT * FROM setup_root_check"), null);
+  await o.claim();
+  const row = await o.db.first("SELECT verifier FROM setup_root_check");
+  assert.ok(row?.verifier);
+  assert.notEqual(row.verifier, SECRET);
+  assert.equal(await o.db.first("SELECT * FROM secrets_root"), null);
+
+  const binding = {};
+  const original = () => sb.masterFrom({ SETUP_SECRET: SECRET }, o.db, binding);
+  await sb.putSecret(o.db, original(), "wake:fixture", "synthetic-credential");
+  const token = await sb.signLink(original(), { k: "docs/fixture/1-aabbccdd.txt", n: "example.txt", t: "text/plain" }, Date.now());
+  for (const settings of [{}, { SETUP_SECRET: "different-setup-secret-fixture" }]) {
+    const unavailable = sb.masterFrom(settings, o.db, binding);
+    await assert.rejects(sb.getSecret(o.db, unavailable, "wake:fixture"), { code: "not_configured" });
+    await assert.rejects(sb.putSecret(o.db, unavailable, "wake:fixture", "replacement"), { code: "not_configured" });
+    assert.equal(await sb.verifyLink(unavailable, token, Date.now()), null);
+  }
+  assert.equal(await o.db.first("SELECT * FROM secrets_root"), null);
+  assert.deepEqual(await o.db.first("SELECT verifier FROM setup_root_check"), row);
+  assert.equal(await sb.getSecret(o.db, original(), "wake:fixture"), "synthetic-credential");
+  assert.ok(await sb.verifyLink(original(), token, Date.now()));
+});
+
+test("claim with preexisting encrypted data leaves the root unpinned until validated", async () => {
+  const o = await owner();
+  await sb.putSecret(o.db, "earlier-setup-secret-fixture", "wake:imported", "synthetic-imported-data");
+  assert.equal((await o.claim()).status, 200);
+  assert.equal(await o.db.first("SELECT * FROM setup_root_check"), null);
+  assert.equal(await o.db.first("SELECT * FROM secrets_root"), null);
+  await assert.rejects(sb.putSecret(o.db, sb.masterFrom({ SETUP_SECRET: SECRET }, o.db), "wake:imported", "replacement"), { code: "not_configured" });
+  const original = sb.masterFrom({ SETUP_SECRET: "earlier-setup-secret-fixture" }, o.db);
+  assert.equal(await sb.getSecret(o.db, original, "wake:imported"), "synthetic-imported-data");
+});
+
 test("sessions and CSRF: no cookie, no header, or a foreign Origin is refused", async () => {
   const o = await owner(); await o.claim();
   assert.equal((await o.call("GET", "/overview")).status, 200);

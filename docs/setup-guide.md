@@ -4,7 +4,7 @@ This guide is for an AI assistant helping a person set up their own Switchboard,
 
 ## Rules for the AI helping
 
-1. **Never ask for a passkey, code, password, token or secret.** Enter a secret only in the relevant Cloudflare secret field or your own Switchboard page. Keep secrets out of chat. If a secret was exposed, explain which credential is affected and use the service’s recovery or revocation steps. The setup secret may also protect encrypted data, so changing it without a recovery plan can lock the owner out of that data.
+1. **Never ask for a passkey, code, password, token or secret.** Enter a secret only in the relevant Cloudflare secret field or your own Switchboard page. Keep secrets out of chat. If a secret was exposed, explain which credential is affected and use the service’s recovery or revocation steps. On a setup-code install, the original SETUP_SECRET also protects encrypted data. If it is exposed, arrange recovery and rotation of affected credentials before changing it.
 2. One step at a time. Say what the step is for in one sentence, give the clicks, then wait for the person to say it's done.
 3. Use the exact names shown on the person's Switchboard (account labels like `personal`, connector names like `Switchboard personal`). Their dashboard also explains each step in place.
 4. If a screen looks different from these steps, the app may have changed: describe what to look for rather than guessing a click path.
@@ -22,11 +22,11 @@ In a GitHub and Cloudflare account you control, use **Deploy to Cloudflare** fro
 
 ### 2. Claim
 
-Open the Worker’s `workers.dev` address, enter the setup code, and create a passkey. Use this same address for future sign-ins and app connections. The setup code stops enrolling an owner after the first passkey is registered. Keep the Worker secret and its saved value because they may also protect encrypted data.
+Open the Worker’s `workers.dev` address, enter the setup code, and create a passkey. Use this same address for future sign-ins and app connections. The setup code stops enrolling an owner after the first passkey is registered. Keep the original Worker secret because it still protects stored wake credentials and document links. If encryption stops after a change in Cloudflare, restore the original value. The service accepts existing setup secrets of 20 or more characters and recommends at least 24 random characters for new ones.
 
 ### 3. Save recovery codes
 
-Save the backup codes shown after you claim. To replace lost codes, use **Make backup codes** in **Settings** while you can still sign in. Add a second passkey if you have another device or security key. If you lose access, choose **Use a backup code** at sign-in and add a new passkey.
+Save the backup codes shown after setup-code claim. If you first claimed by email, create your backup codes from **Settings → Make backup codes**. Use that same control to replace lost codes while you can still sign in. Add a second passkey if you have another device or security key. If you lose access, choose **Use a backup code** at sign-in and add a new passkey.
 
 ### 4. Add an account (one per app login)
 Dashboard → Accounts → Add an account.
@@ -79,6 +79,8 @@ On the account's card press **Set up wakes**. It shows a **Wake prompt for <acco
 For email, use a custom domain in Cloudflare and choose the final sign-in address before claiming if you want email-based setup. Passkeys and connector grants are tied to the origin. On the custom domain, enable Email Routing and verify the owner’s destination address. Add the Worker’s `EMAIL` binding and configure the Mail screen before adding routing rules for `sb@your-domain` and `relay@your-domain`. Email to outside mailboxes needs a supported sending configuration. Review Email Sending or Resend requirements before enabling either. On a newly unclaimed custom-domain install using email claim instead of a setup code, configure the owner address as the Worker secret `OWNER_EMAIL`.
 
 Document uploads and automatic export files require a private R2 bucket bound as `DOCS` in the installation’s Wrangler config. R2 requires a separate subscription with included usage and possible charges. Check its terms before enabling it. [Cloudflare R2 setup](https://developers.cloudflare.com/r2/get-started/)
+
+Email-only claims without a setup secret create a permanent encryption root in D1. Back up that database through Cloudflare. The app’s data export omits encryption roots and credentials. Existing D1-backed installations keep their original root.
 
 ### 8. Email recovery (optional)
 

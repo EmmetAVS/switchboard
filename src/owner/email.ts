@@ -7,7 +7,7 @@ import type { Sql } from "../storage/sql";
 import type { MailDeps } from "../mail/outbound";
 import { auditStmt } from "../core/audit";
 import { now, randomId, UserError } from "../core/ids";
-import { timingSafeEqualHex } from "../core/secrets";
+import { rootOnClaim, timingSafeEqualHex } from "../core/secrets";
 import { bareAddr } from "../mail/parse";
 import { isClaimed, bump, registrationOptions, storeCredential, newSession, Rp } from "./auth";
 
@@ -17,7 +17,7 @@ export const RECOVER_COOKIE = "sb_recover";
 export type Purpose = "claim" | "recover" | "change";
 
 /** pinnedOwner: the OWNER_EMAIL Worker secret typed in the Deploy form. Email claim only ever sends to it. */
-export interface EmailDeps { db: Sql; mail: MailDeps | null; publicUrl: string; clock?: () => number; pinnedOwner?: string | null }
+export interface EmailDeps { db: Sql; mail: MailDeps | null; publicUrl: string; clock?: () => number; pinnedOwner?: string | null; setupSecret?: string }
 
 /** The claimant pinned at deploy (OWNER_EMAIL), normalised; null when unset or not an address. */
 export const pinnedOwnerOf = (v: unknown): string | null => { const a = bareAddr(String(v ?? "")).toLowerCase().trim(); return ADDR_RE.test(a) ? a : null; };
@@ -169,7 +169,7 @@ export async function claimEmailFinish(deps: EmailDeps, rp: Rp, input: { ticket:
   if (await isClaimed(db)) throw new UserError("this switchboard is already claimed", "conflict");
   const row = await ticketRow(db, "claim", input.ticket, t);
   claimantOk(deps, row.email);
-  await storeCredential(db, rp, "claim", { ...input, label: input.label || "first passkey" }, t, true);
+  await storeCredential(db, rp, "claim", { ...input, label: input.label || "first passkey" }, t, await rootOnClaim(deps.setupSecret, t));
   await db.batch([
     burnTicket(row.id),
     setStmt("setting:owner_email", row.email, t),
