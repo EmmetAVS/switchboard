@@ -331,6 +331,33 @@ test("owner threads: the whole conversation from message 1 through 'load more', 
   assert.equal((await o.call("POST", `/threads/${th.slug}/post`, { text: "hi" })).status, 200);
 });
 
+test("owner message search stays in one active thread and carries its bounded cursor", async () => {
+  const o = await owner(); await o.claim();
+  const creator = { id: "owner", effective: 3 };
+  const th = await sb.createThread(o.db, creator, { title: "Searchable conversation" });
+  const other = await sb.createThread(o.db, creator, { title: "Other conversation" });
+  const post = (thread, body) => sb.postMessage(o.db, thread, { author: "owner", provenance: 3, body });
+  await post(other, "Target & example");
+  await post(th, "Target & example");
+  for (let i = 0; i < 10; i++) await post(th, "Another example");
+  const search = `/threads/${th.slug}/search`;
+  const hit = await o.call("GET", `${search}?q=Target%20%26%20example`);
+  assert.deepEqual(hit.j.matches, [{ thread: th.slug, seq: 1 }]);
+  const first = await o.call("GET", `${search}?q=example`);
+  const cursor = first.j.coverage.next_before;
+  assert.ok(cursor);
+  const second = await o.call("GET", `${search}?${new URLSearchParams({ q: "example", before_at: cursor.created_at, before_mid: cursor.mid })}`);
+  const found = [...first.j.matches, ...second.j.matches].map(({ seq }) => seq);
+  assert.deepEqual(found.sort((a, b) => a - b), Array.from({ length: 11 }, (_, i) => i + 1));
+  assert.equal(second.j.coverage.next_before, null);
+  assert.equal((await o.call("GET", `${search}?q=example&before_at=1`)).status, 400);
+  assert.equal((await o.call("GET", `${search}?q=x`)).status, 400);
+  await sb.archiveThread(o.db, th.slug);
+  assert.equal((await o.call("GET", `${search}?q=example`)).status, 404);
+  o.clearCookie();
+  assert.equal((await o.call("GET", `${search}?q=example`)).status, 401);
+});
+
 test("warnings: acknowledging one or all drops them from the Home count and the badge; audit rows are untouched; no step-up", async () => {
   const o = await owner(); await o.claim();
   const { db, deps } = o, SEC = SECRET;
