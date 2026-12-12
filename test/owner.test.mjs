@@ -388,8 +388,23 @@ test("owner thread requests link exact evidence without reading or acknowledging
   assert.equal(next.j.next_before, null);
   assert.equal((await s.tool("request_wait", { request_id: latest.request_id, timeout_seconds: 0 })).data.response_acknowledged, false);
   assert.equal((await o.call("GET", `${path}?before=invalid`)).status, 400);
+  const decision = (await s.tool("task_create", {
+    assignee: "main.reviewer.claude", title: "Check the handoff", text: "Review the fixture", on_behalf_of: "owner",
+  })).data;
+  const workflow = await o.call("GET", "/workflow");
+  assert.equal(workflow.j.requests.length, 8);
+  assert.ok(workflow.j.requests.every((row) => row.thread === thread && row.seq !== latest.request_seq));
+  assert.deepEqual(workflow.j.decisions.map((r) => r.id), [decision.id]);
+  assert.doesNotMatch(workflow.text, /request body|Review the fixture/);
+  const cursor = workflow.j.next_before;
+  const olderWorkflow = await o.call("GET", `/workflow?${new URLSearchParams({ before_at: cursor.at, before_id: cursor.id })}`);
+  const all = [...workflow.j.requests, ...olderWorkflow.j.requests].map((row) => row.seq);
+  assert.deepEqual(all.sort((a, b) => a - b), Array.from({ length: 15 }, (_, i) => i + 1));
+  assert.equal(olderWorkflow.j.next_before, null);
+  assert.equal((await o.call("GET", "/workflow?before_at=4")).status, 400);
   o.clearCookie();
   assert.equal((await o.call("GET", path)).status, 401);
+  assert.equal((await o.call("GET", "/workflow")).status, 401);
 });
 
 test("warnings: acknowledging one or all drops them from the Home count and the badge; audit rows are untouched; no step-up", async () => {

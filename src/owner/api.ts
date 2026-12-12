@@ -266,6 +266,39 @@ on("POST", "/oauth/approve", async ({ deps, body }) => approveAuthorization(deps
 on("POST", "/oauth/deny", async ({ deps, body }) => denyAuthorization(deps.db, String(body.pending)));
 
 // ---------- owner requests relayed by agents (D-29) ----------
+on("GET", "/workflow", async ({ deps, req }) => {
+  const q = new URL(req.url).searchParams;
+  const timestamp = q.get("before_at"), id = q.get("before_id");
+  const before = timestamp === null ? null : Number(timestamp);
+  if ((timestamp !== null || id !== null) && (!timestamp || !id || id.length > 128 || !Number.isSafeInteger(before))) {
+    throw new UserError("provide a valid workflow cursor");
+  }
+  const limit = 8, t = deps.clock?.() ?? now();
+  const [requests, decisions, names] = await Promise.all([
+    deps.db.all<{ id: string; created_at: number; recipient_id: string; slug: string; title: string; seq: number }>(
+      `SELECT c.id, c.created_at, c.recipient_id, t.slug, t.title, m.seq
+       FROM communication_requests c JOIN threads t ON t.id = c.thread_id
+       JOIN messages m ON m.mid = c.id AND m.thread_id = t.id
+       WHERE c.outcome IS NULL AND t.archived_at IS NULL${before === null ? "" : " AND (c.created_at, c.id) < (?, ?)"}
+       ORDER BY c.created_at DESC, c.id DESC LIMIT ?`,
+      ...(before === null ? [limit + 1] : [before, id, limit + 1])),
+    deps.db.all<{ id: string; requested_by: string; expires_at: number }>(
+      `SELECT id, requested_by, expires_at FROM owner_requests WHERE status = 'pending' AND expires_at > ?
+       ORDER BY expires_at, id LIMIT ?`, t, limit + 1),
+    loadNames(deps.db),
+  ]);
+  const page = requests.slice(0, limit), last = page.at(-1);
+  return {
+    requests: page.map(({ slug, title, seq, recipient_id }) => ({
+      thread: slug, title, seq, recipient: names.pub(recipient_id), recipient_name: names.of(recipient_id),
+    })),
+    next_before: requests.length > limit && last ? { at: last.created_at, id: last.id } : null,
+    decisions: decisions.slice(0, limit).map(({ id, requested_by, expires_at }) => ({
+      id, requester: names.pub(requested_by), requester_name: names.of(requested_by), expires_at,
+    })),
+    more_decisions: decisions.length > limit,
+  };
+});
 on("GET", "/owner-requests", async ({ deps }) => ({ requests: await listOwnerRequests(deps.db, deps.clock) }));
 on("GET", "/owner-requests/:id", async ({ deps, params }) => getOwnerRequest(deps.db, params[0], deps.clock));
 // No step-up window here: confirming takes its own passkey assertion, made for exactly this card.
