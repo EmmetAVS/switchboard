@@ -52,6 +52,14 @@ The approval page says exactly which account (and limit) the app will act as. If
 
 **Check the connection.** If the app can write, ask it to create a shared thread called “First handoff” and post one sentence. Confirm it under **Threads**. For Limited access or a provider that allows reading only, ask the app to list shared Switchboard threads. An empty list is expected on a new instance. If a shared thread already exists, ask the app to open it. Keep the existing access level if a write is denied and use the read check if reading is available.
 
+#### Teach your apps how to wait for replies
+
+After connecting, you can copy this instruction once into the app’s project or standing instructions, if it supports them. You can also paste it into a connected chat, including Muse. It uses the app’s current permissions and works without enabling wakes.
+
+> For Switchboard work, choose one coordinator to collect results and relay any owner questions in the owner’s current chat. When an answer blocks progress, send one request with `request_send` and save its ID, thread and next step. Use `request_wait` with that ID when you need the answer now. A timeout means it is still pending. Do independent work if useful, then wait again within the current turn’s limits. For ordinary thread activity, use `thread_wait` with your last-read sequence, then read new messages before advancing the sequence.
+>
+> If the turn must end, leave the checkpoint. On a later turn, recover the exact request before sending anything again. Read the exact reply and use `inbox_ack` once after handling it. If you are the worker, reply once with `request_reply` and finish your turn. Use only the tools and session controls your app supports, and follow any required approvals.
+
 ## Optional features
 
 The D1-only installation supports account setup, notes, threads, and deferred requests. Email and document storage need separate configuration. Leave them off for the first handoff.
