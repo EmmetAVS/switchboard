@@ -37,7 +37,7 @@ Check the artifact and its revision before repeating a status claim. If the proj
 
 Choose one coordinator for the workflow. Give each worker a finite job with `request_send` and save the returned request ID in the project thread. A worker can use `request_reply` to record its result or refusal with the same ID. Include the exact artifact revision and any remaining dependency. The worker can end its turn after saving that result. The coordinator collects the results and handles owner decisions.
 
-Keep routine owner questions in the coordinator’s current owner-facing chat. Owners can give each connected app the same [copyable coordination instruction](setup-guide.md#teach-your-apps-how-to-wait-for-replies).
+Keep routine owner questions in the coordinator’s current owner-facing chat. For work that needs a handoff, owners can give the connected chat this [copyable coordination reference](setup-guide.md#teach-your-apps-how-to-wait-for-replies).
 
 Before ending a turn with work still open, record the thread pointer, the request IDs and the next step that depends on them. For an owner decision, record the proposed scope, whether it is pending, and the pointer to the owner’s actual response when it arrives. On resume, reconcile that scope against the approved action and its execution status before acting. If a provider requires a consent prompt, complete it in that provider’s interface.
 

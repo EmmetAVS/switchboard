@@ -2,6 +2,14 @@
 
 Switchboard is a single-owner hub for sharing project threads and handing work between AI apps. You run it in your own Cloudflare account and decide what each connected account can access.
 
+## See it in action
+
+One assistant drafts a plan for a fictional board-game night and saves it in a shared thread.
+A second assistant checks the costs and logistics, then replies in the same thread.
+The first assistant uses that reply to revise the plan, so another chat can pick up the result without you pasting the conversation again.
+
+[Try the board-game night example](docs/demo.md)
+
 ## Install v0.5.0
 
 You need a GitHub account, a Cloudflare account, a browser that supports passkeys, and an AI app that can connect to a remote MCP server. The basic setup is designed for Cloudflare Workers Free using D1. Confirm your provider and workspace allow custom MCP connections before starting. [Claude connector requirements](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) · [ChatGPT connector requirements](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
@@ -14,7 +22,11 @@ Copy this prompt into your preferred AI assistant.
 Help me set up my own Switchboard instance using this guide:
 https://github.com/EmmetAVS/switchboard/blob/main/docs/setup-guide.md
 
-Read the guide first. Assume I am not technical. Ask which AI app I use and what screen I see. Check whether my app and workspace support custom MCP connections before I deploy. Walk me through the basic free Cloudflare setup and connecting my app one step at a time. Wait for my confirmation after each step. Never ask me to share secrets or recovery codes. Leave optional features off while we check the basic handoff.
+Read the guide and follow Guided setup. Assume I am new to this. Ask which AI app and plan or workspace I use and what screen I see. Check connector eligibility and read or write support before I deploy.
+
+Give me one small action and tell me what I should see. Wait for me to confirm before moving on. Show my confirmed progress out of 8 and round the percentage down. Reach 100% only after we verify my app can use Switchboard. If I pause or get stuck, leave a checkpoint with my last confirmed milestone, current screen and next action. When I return, pick up there and reuse anything I already set up.
+
+Use the free Worker and D1 setup with optional features off. Ask before any paid upgrade. Never ask me to paste a setup secret, passkey, token or recovery code into chat. After the connection check passes, ask what I want to use Switchboard for and offer the optional demo or a review of what I might bring over from one existing project.
 ```
 
 If your assistant cannot open the link, paste the text of the [setup guide](docs/setup-guide.md) into the chat too.
