@@ -948,7 +948,14 @@ const VIEWS = {
       <p class="muted small">Up to 5 MB. Text is read from small files so agents can search them; for others the card says "text not extracted".</p></div>
       <div class="card">${table(["Document", "Who can read", ""], d.docs.map((x) => `<tr><td>${esc(x.title)}<div class="muted small mono">${esc(x.slug)}</div><div class="muted small">v${x.version} ${esc(x.name)} · ${d.enabled ? `text ${esc(x.text)}` : "file unavailable"} · ${when(Date.parse(x.updated))}</div></td>
         <td><select data-lv="${esc(x.slug)}"><option value="limited" ${x.min_read === 1 ? "selected" : ""}>Shared</option><option value="trusted" ${x.min_read === 2 ? "selected" : ""}>Trusted and up</option><option value="core" ${x.min_read === 3 ? "selected" : ""}>Private (Core)</option></select></td>
-        <td><button class="danger" data-del="${esc(x.slug)}"${off}>Delete</button></td></tr>`), "No documents yet.", "Upload one above, or email a file with [file] in the subject.")}</div>`);
+        <td><button data-copy-document="${esc(x.slug)}" data-version="${x.version}">Copy reference</button> <button class="danger" data-del="${esc(x.slug)}"${off}>Delete</button></td></tr>`), "No documents yet.", "Upload one above, or email a file with [file] in the subject.")}</div>`);
+    document.querySelectorAll("[data-copy-document]").forEach((button) => {
+      button.onclick = act(async () => {
+        const { copyDocument, version } = button.dataset;
+        await navigator.clipboard.writeText(`Switchboard document ${JSON.stringify(copyDocument)} at version ${version}.`);
+        toast("Document reference copied");
+      });
+    });
     $("#dup").onclick = act(async () => {
       const f = $("#dfile").files[0]; if (!f) throw new Error("choose a file first");
       const r = await api("POST", `/docs?name=${encodeURIComponent(f.name)}&level=${$("#dlevel").value}`, f);

@@ -15,6 +15,14 @@ Include these four things:
 
 Use the normal approval flow if a write needs confirmation. If the provider blocks the write, keep the checkpoint as a draft until you can save it through an authorized path.
 
+## Hand off an exact artifact version
+
+For a Switchboard document, use **Copy reference** on its row in **Documents**. Share the reference where the recipient already has access. To reference an older version, ask a connected app with access to look up the document’s version list with `docs_read` and use the slug and exact version from that list.
+
+The recipient can use `docs_read` with that slug and version. If it needs the original file, it can use `docs_link` with the same version and open the temporary download link itself. Keep download links out of the shared checkpoint because anyone who has one can use it until it expires. If the exact version is unavailable or inaccessible, record that and ask the coordinator for an authorized copy.
+
+For Git files, use a link that includes the reviewed commit SHA. For other artifacts, use the provider’s versioned link when available and verify that the recipient already has access.
+
 ## Continue in a fresh chat
 
 Give the receiving agent the objective and the stable checkpoint pointer.
