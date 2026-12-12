@@ -517,11 +517,38 @@ function wireWarnings() {
 let threadQuery = "";
 const VIEWS = {
   async home() {
-    const showAck = lsGet("sb.warnings.acked") === "1", w = await api("GET", `/warnings${showAck ? "?all=1" : ""}`), waiting = (overview.approvals || 0) + (overview.oauth_pending || 0);
+    const view = gen;
+    const showAck = lsGet("sb.warnings.acked") === "1", waiting = (overview.approvals || 0) + (overview.oauth_pending || 0);
+    const [w, workflow] = await Promise.all([
+      api("GET", `/warnings${showAck ? "?all=1" : ""}`),
+      api("GET", "/workflow").catch((error) => {
+        if (error.message === "signed out") throw error;
+        return null;
+      }),
+    ]);
+    if (view !== gen) return;
     const tile = (k, v, href, warn) => `<a class="tile${warn ? " warn" : ""}" href="${href}"><div class="k">${k}</div><div class="v">${v ?? "–"}</div></a>`;
     V(`${setupCard()}<div class="tiles">${tile("Accounts", overview.accounts, "#accounts")}${tile("Open tasks", overview.tasks_open, "#tasks")}
         ${tile("Waiting for you", waiting, "#approvals", waiting > 0)}${tile("Quarantined mail", overview.quarantine, "#approvals", overview.quarantine > 0)}</div>
+      ${workflow ? `<div class="card"><h2>Waiting for an agent</h2><div id="workflow-requests" aria-live="polite"></div></div>
+      <div class="card"><h2>Owner decisions</h2>
+        ${table(["Requested by", "Expires", ""], workflow.decisions.map((r) => `<tr><td>${who(r.requester_name, r.requester)}</td>
+          <td>${when(r.expires_at)}</td><td><a href="#approvals/${encodeURIComponent(r.id)}">Review request</a></td></tr>`), "No owner requests awaiting confirmation.")}
+        ${workflow.more_decisions ? '<a href="#approvals">See all approvals</a>' : ""}</div>` : '<p role="status">Couldn’t load waiting requests or owner decisions.</p>'}
       <div class="card"><h2>Warnings</h2>${warningsBody(w, showAck)}</div>`);
+    const showRequests = ({ requests, next_before: next }) => {
+      $("#workflow-requests").innerHTML = `${table(["Thread", "Waiting for", "Request"], requests.map((r) => {
+        const href = `#threads/${encodeURIComponent(r.thread)}`;
+        return `<tr><td><a href="${href}">${esc(r.title)}</a></td><td>${who(r.recipient_name, r.recipient)}</td>
+          <td><a href="${href}/${r.seq}">Message #${r.seq}</a></td></tr>`;
+      }), "No pending requests on this page.")}${next ? '<button type="button" id="workflow-older">View older requests</button>' : ""}`;
+      if (next) $("#workflow-older").onclick = act(async () => {
+        const q = new URLSearchParams({ before_at: next.at, before_id: next.id });
+        const page = await api("GET", `/workflow?${q}`);
+        if (view === gen) showRequests(page);
+      });
+    };
+    if (workflow) showRequests(workflow);
     wireWarnings(showAck);
   },
 
