@@ -127,26 +127,31 @@ export async function readThreadMessage(db: Sql, thread: Thread, seq: number) {
  * The newest summary plus what came after it (or everything after after_seq), bounded so a wake reads
  * O(summary + delta) and never O(thread). min_provenance tells the caller the lowest trust of what it read (taint, 1c).
  */
-export async function readThread(db: Sql, thread: Thread, input: { afterSeq?: number } = {}) {
+export async function readThread(db: Sql, thread: Thread, input: { afterSeq?: number; newestFirst?: boolean; beforeSeq?: number } = {}) {
   // One round trip for all three reads (a batch costs the same CPU as a single query on D1).
   const lastCovers = "(SELECT covers_until FROM messages WHERE thread_id = ? AND kind = 'summary' ORDER BY seq DESC LIMIT 1)";
   const lastSummarySeq = "(SELECT seq FROM messages WHERE thread_id = ? AND kind = 'summary' ORDER BY seq DESC LIMIT 1)";
   const cols = MESSAGE_VIEW_COLUMNS;
-  const [sumRows, msgRows, cntRows, pinRows] = await db.batch([
-    { sql: `SELECT ${cols} FROM messages WHERE thread_id = ? AND kind = 'summary' ORDER BY seq DESC LIMIT 1`, params: [thread.id] },
-    input.afterSeq === undefined
+  const withSummary = input.afterSeq === undefined && !input.newestFirst;
+  const page = input.newestFirst
+    ? { sql: `SELECT ${cols} FROM messages WHERE thread_id = ?${input.beforeSeq === undefined ? "" : " AND seq < ?"} ORDER BY seq DESC LIMIT ?`,
+        params: input.beforeSeq === undefined ? [thread.id, READ_MAX_MESSAGES + 1] : [thread.id, input.beforeSeq, READ_MAX_MESSAGES + 1] }
+    : withSummary
       ? { sql: `SELECT ${cols} FROM messages WHERE thread_id = ? AND seq > COALESCE(${lastCovers}, 0) AND (kind <> 'summary' OR seq > COALESCE(${lastSummarySeq}, 0)) ORDER BY seq LIMIT ?`,
           params: [thread.id, thread.id, thread.id, READ_MAX_MESSAGES + 1] }
-      : { sql: `SELECT ${cols} FROM messages WHERE thread_id = ? AND seq > ? ORDER BY seq LIMIT ?`, params: [thread.id, input.afterSeq, READ_MAX_MESSAGES + 1] },
+      : { sql: `SELECT ${cols} FROM messages WHERE thread_id = ? AND seq > ? ORDER BY seq LIMIT ?`, params: [thread.id, input.afterSeq!, READ_MAX_MESSAGES + 1] };
+  const [sumRows, msgRows, cntRows, pinRows] = await db.batch([
+    { sql: `SELECT ${cols} FROM messages WHERE thread_id = ? AND kind = 'summary' ORDER BY seq DESC LIMIT 1`, params: [thread.id] },
+    page,
     { sql: `SELECT COUNT(*) AS n FROM messages WHERE thread_id = ? AND kind = 'msg' AND seq > COALESCE(${lastCovers}, 0)`, params: [thread.id, thread.id] },
     // What the owner confirmed or vouched for is never hidden behind a summary, which anyone who can post may write (D-29).
-    input.afterSeq === undefined
+    withSummary
       ? { sql: `SELECT ${cols} FROM messages WHERE thread_id = ? AND (owner_request_id IS NOT NULL OR vouched_by IS NOT NULL) AND seq <= COALESCE(${lastCovers}, 0) ORDER BY seq DESC LIMIT ${READ_MAX_PINNED}`,
           params: [thread.id, thread.id] }
       : { sql: "SELECT 1 WHERE 0" },
   ]);
   const latest = (sumRows[0] as unknown as Message | undefined) ?? null;
-  const summary = input.afterSeq === undefined ? latest : null;
+  const summary = withSummary ? latest : null;
   const rows = msgRows as unknown as Message[];
   const start = input.afterSeq ?? summary?.covers_until ?? 0;
   const out: Message[] = [];
@@ -156,6 +161,7 @@ export async function readThread(db: Sql, thread: Thread, input: { afterSeq?: nu
     out.push(m); chars += m.body.length;
   }
   const truncated = out.length < rows.length;
+  const lastRead = out.at(-1)?.seq ?? start;
   const sinceSummary = Number((cntRows[0] as { n?: number } | undefined)?.n ?? 0);
   const pinned = (pinRows as unknown as Message[]).slice().reverse();
   const provs = [...(summary ? [summary.provenance] : []), ...pinned.map((m) => m.provenance), ...out.map((m) => m.provenance)];
@@ -163,7 +169,7 @@ export async function readThread(db: Sql, thread: Thread, input: { afterSeq?: nu
     thread: { slug: thread.slug, title: thread.title, short_id: thread.short_id, last_seq: thread.last_seq, min_trust: thread.min_trust, archived: !!thread.archived_at },
     summary: summary ? { seq: summary.seq, covers_until: summary.covers_until, author: summary.author_pub ?? summary.author, provenance: summary.provenance, body: summary.body } : null,
     messages: [...pinned.map((m) => ({ ...viewMessage(m), pinned: true })), ...out.map(viewMessage)],
-    more: truncated ? { after_seq: out[out.length - 1]?.seq ?? start } : null,
+    more: truncated ? (input.newestFirst ? { before_seq: lastRead } : { after_seq: lastRead }) : null,
     summary_due: sinceSummary > SUMMARY_DUE_AFTER,
     min_provenance: provs.length ? minLevel(...provs) : 3,
   };
