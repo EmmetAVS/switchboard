@@ -300,6 +300,21 @@ test("owner threads: the whole conversation from message 1 through 'load more', 
   while (r.j.more) { r = await o.call("GET", `/threads/${th.slug}?after=${r.j.more.after_seq}`); seqs.push(...r.j.messages.map((x) => x.seq)); }
   const last = (await sb.getThread(o.db, 3, th.slug)).last_seq;
   assert.deepEqual(seqs, Array.from({ length: last }, (_, i) => i + 1), "every message once, in order");
+  const url = `/threads/${th.slug}`;
+  const reversed = [];
+  r = await o.call("GET", `${url}?order=newest`);
+  for (;;) {
+    reversed.push(...r.j.messages.map((m) => m.seq));
+    if (!r.j.more) break;
+    r = await o.call("GET", `${url}?order=newest&before=${r.j.more.before_seq}`);
+  }
+  assert.deepEqual(reversed, seqs.slice().reverse(), "newest pages also preserve every message");
+  const exact = await o.call("GET", `${url}?seq=60`);
+  assert.deepEqual(exact.j.messages.map((m) => m.seq), [60]);
+  assert.match(exact.j.messages[0].body, /^m60 /);
+  assert.equal(exact.j.more, null);
+  assert.equal((await o.call("GET", `${url}?seq=${last + 1}`)).status, 404);
+  assert.equal((await o.call("GET", `${url}?seq=60&order=newest`)).status, 400);
   // archive, then the list hides it unless asked
   o.advance(6 * 60_000);
   assert.equal((await o.call("POST", `/threads/${th.slug}/archive`)).j.error, "needs_stepup");
@@ -309,6 +324,7 @@ test("owner threads: the whole conversation from message 1 through 'load more', 
   const all = (await o.call("GET", "/threads?archived=1")).j.threads;
   assert.equal(all.length, 1); assert.equal(all[0].archived, true);
   assert.equal((await o.call("GET", `/threads/${th.slug}`)).j.thread.archived, true, "the owner can still read it");
+  assert.equal((await o.call("GET", `${url}?seq=60`)).j.thread.archived, true, "old message links still work after archive");
   assert.equal((await o.call("POST", `/threads/${th.slug}/post`, { text: "hi" })).status, 403, "read-only for the owner too");
   await o.call("POST", `/threads/${th.slug}/unarchive`);
   assert.equal((await o.call("GET", "/threads")).j.threads[0].archived, false);

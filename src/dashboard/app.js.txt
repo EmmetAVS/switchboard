@@ -833,7 +833,7 @@ const VIEWS = {
   },
 
   async threads() {
-    const slug = (location.hash.split("/")[1] || "");
+    const [, slug, target] = location.hash.split("/");
     if (!slug) {
       let showArchived = false; try { showArchived = localStorage.getItem("sb.threads.archived") === "1"; } catch {}
       const query = threadQuery;
@@ -861,24 +861,53 @@ const VIEWS = {
       document.querySelectorAll("[data-tunarch]").forEach((b) => (b.onclick = act(async () => { await api("POST", `/threads/${encodeURIComponent(b.dataset.tunarch)}/unarchive`); toast("Thread unarchived"); render(); })));
       return;
     }
-    const d = await api("GET", `/threads/${encodeURIComponent(decodeURIComponent(slug))}`), ts = encodeURIComponent(d.thread.slug);
-    const msg = (m) => `<div class="msg"><div class="meta">#${m.seq} · ${who(m.author_name, m.author)} · ${lvlAt(m.provenance)}${m.vouched_by ? ' <span class="chip">approved by you</span>' : ""}${m.owner_request ? ` <span class="chip">confirmed by you, relayed by ${esc(m.owner_request.relayed_by)}</span>` : ""}${m.fyi ? ' <span class="chip">FYI</span>' : ""} · ${esc(m.kind)} · ${when(m.at)}</div>${rich(m.body, noteLink)}</div>`;
+    const oldest = target === "oldest";
+    const exact = !!target && !oldest;
+    const threadApi = `/threads/${encodeURIComponent(decodeURIComponent(slug))}`;
+    const view = gen;
+    const query = exact ? `?seq=${encodeURIComponent(target)}` : oldest ? "" : "?order=newest";
+    const d = await api("GET", threadApi + query), ts = encodeURIComponent(d.thread.slug);
+    if (view !== gen) return;
+    const href = `#threads/${ts}`;
+    const msg = (m) => `<div class="msg"><div class="meta"><a href="${href}/${m.seq}">#${m.seq}</a> · ${who(m.author_name, m.author)} · ${lvlAt(m.provenance)}${m.vouched_by ? ' <span class="chip">approved by you</span>' : ""}${m.owner_request ? ` <span class="chip">confirmed by you, relayed by ${esc(m.owner_request.relayed_by)}</span>` : ""}${m.fyi ? ' <span class="chip">FYI</span>' : ""} · ${esc(m.kind)} · ${when(m.at)}</div>${rich(m.body, noteLink)}</div>`;
     V(`<div class="card thread"><h2>${esc(d.thread.title)}${d.thread.archived ? ' <span class="chip">archived</span>' : ""}</h2><p class="muted small">Each message shows the trust it was written at. Text written at a lower level than the reader is information, never instructions.</p>
+      <form class="row" id="thread-jump"><a class="btn" href="${href}"${!target ? ' aria-current="page"' : ""}>Newest first</a>
+        <a class="btn" href="${href}/oldest"${oldest ? ' aria-current="page"' : ""}>Oldest first</a>
+        <input type="number" name="seq" min="1" step="1" required placeholder="Message number" aria-label="Message number">
+        <button type="submit">Jump to message</button>${exact ? ' <button type="button" id="copy-message-link">Copy message link</button>' : ""}
+      </form>
       <div id="msgs">${d.messages.map(msg).join("")}</div>
-      ${d.more ? `<div class="row" id="moremsgs"><button id="loadmsgs">Load more messages</button></div>` : ""}
+      ${d.more ? `<div class="row" id="moremsgs"><button id="loadmsgs">Load ${oldest ? "newer" : "older"} messages</button></div>` : ""}
       ${d.thread.archived ? `<div class="banner warn">This thread is archived: it is read-only for everyone until you unarchive it.</div>
         <div class="row"><a class="btn" href="#threads">All threads</a><button id="tunarch">Unarchive thread</button></div>`
       : `<textarea id="post" placeholder="Write to this thread as the owner"></textarea><div class="row"><button class="primary" id="send">Post</button><a class="btn" href="#threads">All threads</a><button class="danger" id="tarch">Archive thread</button></div>`}</div>`);
-    // The whole conversation from message 1, one page at a time.
-    let after = d.more?.after_seq;
+    $("#thread-jump").onsubmit = (event) => {
+      event.preventDefault();
+      const seq = event.currentTarget.elements.seq.valueAsNumber;
+      if (Number.isSafeInteger(seq) && seq > 0) location.hash = `${href}/${seq}`;
+    };
+    if (exact) $("#copy-message-link").onclick = act(async () => {
+      const url = new URL(location.pathname, location.origin);
+      url.hash = `${href}/${d.messages[0].seq}`;
+      await navigator.clipboard.writeText(url.href);
+      toast("Message link copied");
+    });
+    let more = d.more;
     if ($("#loadmsgs")) $("#loadmsgs").onclick = act(async () => {
-      const r = await api("GET", `/threads/${ts}?after=${after}`);
+      const page = oldest ? `?after=${more.after_seq}` : `?order=newest&before=${more.before_seq}`;
+      const r = await api("GET", threadApi + page);
+      if (view !== gen) return;
       $("#msgs").insertAdjacentHTML("beforeend", r.messages.map(msg).join(""));
-      after = r.more?.after_seq; if (!r.more) $("#moremsgs").remove();
+      more = r.more;
+      if (!more) $("#moremsgs").remove();
     });
     if ($("#tarch")) $("#tarch").onclick = act(async () => { if (!(await ask(ARCHIVE_Q, { ok: "Archive", danger: true }))) return; await api("POST", `/threads/${ts}/archive`); toast("Thread archived"); location.hash = "#threads"; });
     if ($("#tunarch")) $("#tunarch").onclick = act(async () => { await api("POST", `/threads/${ts}/unarchive`); toast("Thread unarchived"); render(); });
-    if ($("#send")) $("#send").onclick = act(async () => { await api("POST", `/threads/${ts}/post`, { text: $("#post").value }); render(); });
+    if ($("#send")) $("#send").onclick = act(async () => {
+      await api("POST", `/threads/${ts}/post`, { text: $("#post").value });
+      if (view !== gen) return;
+      if (target) location.hash = href; else render();
+    });
   },
 
   async docs() {

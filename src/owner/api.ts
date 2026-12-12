@@ -12,7 +12,7 @@ import { decideApproval, listApprovals } from "../core/approvals";
 import { confirmFinish, confirmStart, denyOwnerRequest, getOwnerRequest, listOwnerRequests } from "../core/ownerreq";
 import { Names, loadNames, setAccountDisplayName, setAgentDisplayName, accountDisplayName, defaultAccountName } from "../core/names";
 import { CHECKIN_GRACE_MS, runWarnings, ownerAlerts, acknowledgeWarnings } from "../core/runs";
-import { archiveThread, unarchiveThread, getThread, listThreads, postMessage, readThread } from "../core/threads";
+import { archiveThread, unarchiveThread, getThread, listThreads, postMessage, readThread, readThreadMessage } from "../core/threads";
 import { addOwnerAddress, setAccountMailbox } from "../mail/addresses";
 import { fillRelay } from "../mail/address";
 import { cancelTask, markTaskDone, createTask, getSwitch, setAllowList, setAssignerPaused, setCapabilities, setQuota, setTasksPaused, sweepTasks } from "../core/tasks";
@@ -313,10 +313,21 @@ on("GET", "/threads", async ({ deps, req }) => {
 on("GET", "/threads/:slug", async ({ deps, params, req }) => {
   const th = await getThread(deps.db, 3, decodeURIComponent(params[0]));
   if (!th) throw new UserError("no such thread", "not_found");
-  const after = new URL(req.url).searchParams.get("after");
-  const r: any = await readThread(deps.db, th, after ? { afterSeq: Number(after) } : { afterSeq: 0 }), names = await loadNames(deps.db);
-  return { ...r, thread: r.thread && { ...r.thread, created_by: names.pub(r.thread.created_by), created_by_name: names.of(r.thread.created_by) }, summary: r.summary && { ...r.summary, author_name: names.of(r.summary.author) },
-    messages: (r.messages ?? []).map((m: any) => ({ ...m, author_name: names.of(m.author) })) };
+  const q = new URL(req.url).searchParams;
+  const after = q.get("after"), before = q.get("before"), exact = q.get("seq");
+  const newestFirst = q.get("order") === "newest";
+  if ((before !== null && (!newestFirst || !Number.isSafeInteger(Number(before)) || Number(before) < 1))
+    || (newestFirst && after !== null)
+    || (exact !== null && (after !== null || newestFirst || !Number.isSafeInteger(Number(exact)) || Number(exact) < 1))) {
+    throw new UserError("choose a message number or a single pagination direction");
+  }
+  const r = exact === null
+    ? await readThread(deps.db, th, newestFirst ? { newestFirst, beforeSeq: before === null ? undefined : Number(before) } : { afterSeq: after ? Number(after) : 0 })
+    : { thread: { slug: th.slug, title: th.title, short_id: th.short_id, last_seq: th.last_seq, min_trust: th.min_trust, archived: !!th.archived_at },
+        summary: null, messages: [(await readThreadMessage(deps.db, th, Number(exact))).message], more: null };
+  const names = await loadNames(deps.db);
+  return { ...r, thread: { ...r.thread, created_by: names.pub(th.created_by), created_by_name: names.of(th.created_by) }, summary: r.summary && { ...r.summary, author_name: names.of(r.summary.author) },
+    messages: r.messages.map((m) => ({ ...m, author_name: names.of(m.author) })) };
 });
 on("POST", "/threads/:slug/unarchive", async ({ deps, params }) => unarchiveThread(deps.db, decodeURIComponent(params[0]), deps.clock), { stepup: true });
 on("POST", "/threads/:slug/archive", async ({ deps, params }) => archiveThread(deps.db, decodeURIComponent(params[0]), deps.clock), { stepup: true });
