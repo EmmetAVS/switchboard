@@ -514,6 +514,7 @@ function wireWarnings() {
   $("#wshow").onchange = () => { lsSet("sb.warnings.acked", $("#wshow").checked ? "1" : null); render(); };
 }
 
+let threadQuery = "";
 const VIEWS = {
   async home() {
     const showAck = lsGet("sb.warnings.acked") === "1", w = await api("GET", `/warnings${showAck ? "?all=1" : ""}`), waiting = (overview.approvals || 0) + (overview.oauth_pending || 0);
@@ -835,10 +836,26 @@ const VIEWS = {
     const slug = (location.hash.split("/")[1] || "");
     if (!slug) {
       let showArchived = false; try { showArchived = localStorage.getItem("sb.threads.archived") === "1"; } catch {}
-      const d = await api("GET", `/threads${showArchived ? "?archived=1" : ""}`);
-      V(`<div class="card"><h2>Threads</h2><label class="sw"><span>Show archived</span><input type="checkbox" role="switch" id="showarch" ${showArchived ? "checked" : ""}></label>
+      const query = threadQuery;
+      const params = new URLSearchParams();
+      if (query) params.set("q", query);
+      if (showArchived) params.set("archived", "1");
+      const view = gen;
+      const d = await api("GET", `/threads${params.size ? "?" + params : ""}`);
+      if (view !== gen) return;
+      V(`<div class="card"><h2>Threads</h2><form class="row" id="thread-search">
+        <input type="search" name="query" value="${esc(query)}" placeholder="Search titles or slugs" aria-label="Search thread titles or slugs">
+        <button type="submit">Search</button>${query ? ' <button type="button" id="thread-search-clear">Clear</button>' : ""}
+        <label class="sw"><span>Show archived</span><input type="checkbox" role="switch" id="showarch" ${showArchived ? "checked" : ""}></label>
+        </form>
         ${table(["Thread", "Readable by", "Messages", "Last", ""], d.threads.map((t) => `<tr><td><a href="#threads/${esc(t.slug)}">${esc(t.title)}</a>${t.archived ? ' <span class="chip">archived</span>' : ""}<br><span class="mono small">${esc(t.slug)}</span></td><td>${lvl(t.min_trust)} and up</td><td>${t.last_seq}</td><td class="small">${when(t.last_at)}</td>
-          <td>${t.archived ? `<button data-tunarch="${esc(t.slug)}">Unarchive</button>` : `<button class="danger" data-tarch="${esc(t.slug)}">Archive</button>`}</td></tr>`), "No threads yet.", "Threads appear when agents start writing to each other.")}</div>`);
+          <td>${t.archived ? `<button data-tunarch="${esc(t.slug)}">Unarchive</button>` : `<button class="danger" data-tarch="${esc(t.slug)}">Archive</button>`}</td></tr>`), query ? "No matching threads." : "No threads yet.", query ? "Try a different title or slug." : "Threads appear when agents start writing to each other.")}</div>`);
+      $("#thread-search").onsubmit = (event) => {
+        event.preventDefault();
+        threadQuery = event.currentTarget.elements.query.value.trim();
+        render();
+      };
+      if (query) $("#thread-search-clear").onclick = () => { threadQuery = ""; render(); };
       $("#showarch").onchange = () => { try { localStorage.setItem("sb.threads.archived", $("#showarch").checked ? "1" : "0"); } catch {} render(); };
       document.querySelectorAll("[data-tarch]").forEach((b) => (b.onclick = act(async () => { if (!(await ask(ARCHIVE_Q, { ok: "Archive", danger: true }))) return; await api("POST", `/threads/${encodeURIComponent(b.dataset.tarch)}/archive`); toast("Thread archived"); render(); })));
       document.querySelectorAll("[data-tunarch]").forEach((b) => (b.onclick = act(async () => { await api("POST", `/threads/${encodeURIComponent(b.dataset.tunarch)}/unarchive`); toast("Thread unarchived"); render(); })));
