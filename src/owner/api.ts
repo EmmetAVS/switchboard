@@ -330,6 +330,31 @@ on("GET", "/threads/:slug", async ({ deps, params, req }) => {
   return { ...r, thread: { ...r.thread, created_by: names.pub(th.created_by), created_by_name: names.of(th.created_by) }, summary: r.summary && { ...r.summary, author_name: names.of(r.summary.author) },
     messages: r.messages.map((m) => ({ ...m, author_name: names.of(m.author) })) };
 });
+on("GET", "/threads/:slug/requests", async ({ deps, params, req }) => {
+  const thread = await getThread(deps.db, 3, decodeURIComponent(params[0]));
+  if (!thread) throw new UserError("no such thread", "not_found");
+  const cursor = new URL(req.url).searchParams.get("before");
+  const before = cursor === null ? null : Number(cursor);
+  if (before !== null && (!Number.isSafeInteger(before) || before < 1)) throw new UserError("before needs a positive message number");
+  const limit = 15;
+  const rows = await deps.db.all<{
+    sender_id: string; recipient_id: string; outcome: "replied" | "refused" | null; request_seq: number; reply_seq: number | null;
+  }>(`SELECT c.sender_id, c.recipient_id, c.outcome, q.seq AS request_seq, r.seq AS reply_seq
+    FROM messages q JOIN communication_requests c ON c.id = q.mid AND c.thread_id = q.thread_id
+    LEFT JOIN messages r ON r.mid = c.reply_mid AND r.thread_id = c.thread_id
+    WHERE q.thread_id = ?${before === null ? "" : " AND q.seq < ?"} ORDER BY q.seq DESC LIMIT ?`,
+    ...before === null ? [thread.id, limit + 1] : [thread.id, before, limit + 1]);
+  const names = await loadNames(deps.db);
+  const page = rows.slice(0, limit);
+  return {
+    requests: page.map((r) => ({
+      sender: names.pub(r.sender_id), sender_name: names.of(r.sender_id),
+      recipient: names.pub(r.recipient_id), recipient_name: names.of(r.recipient_id),
+      state: r.outcome ?? "pending", request_seq: r.request_seq, reply_seq: r.reply_seq,
+    })),
+    next_before: rows.length > limit ? page.at(-1)!.request_seq : null,
+  };
+});
 on("GET", "/threads/:slug/search", async ({ deps, params, req }) => {
   const q = new URL(req.url).searchParams;
   const at = q.get("before_at"), mid = q.get("before_mid");

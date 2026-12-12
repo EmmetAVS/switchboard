@@ -880,6 +880,8 @@ const VIEWS = {
         <input type="search" name="query" required minlength="2" maxlength="120" placeholder="Find text in this thread" aria-label="Find text in this thread">
         <button type="submit">Search messages</button>
       </form><div id="message-search-results" aria-live="polite"></div>`}
+      <div class="row"><button type="button" id="thread-requests" aria-controls="thread-request-results">View requests</button></div>
+      <div id="thread-request-results" aria-live="polite"></div>
       <div id="msgs">${d.messages.map(msg).join("")}</div>
       ${d.more ? `<div class="row" id="moremsgs"><button id="loadmsgs">Load ${oldest ? "newer" : "older"} messages</button></div>` : ""}
       ${d.thread.archived ? `<div class="banner warn">This thread is archived: it is read-only for everyone until you unarchive it.</div>
@@ -916,6 +918,20 @@ const VIEWS = {
         return showMatches(term);
       });
     }
+    const requestStates = { pending: "Waiting for a reply", replied: "Replied", refused: "Declined" };
+    let requestRevision = 0;
+    const showRequests = async (before) => {
+      const revision = ++requestRevision;
+      const data = await api("GET", `${threadApi}/requests${before ? "?before=" + before : ""}`);
+      if (view !== gen || revision !== requestRevision) return;
+      const rows = data.requests.map((r) => `<tr><td>${who(r.sender_name, r.sender)} → ${who(r.recipient_name, r.recipient)}</td>
+        <td>${esc(requestStates[r.state])}</td><td><a href="${href}/${r.request_seq}">#${r.request_seq}</a>
+        ${r.reply_seq === null ? "" : ` · <a href="${href}/${r.reply_seq}">Reply #${r.reply_seq}</a>`}</td></tr>`);
+      $("#thread-request-results").innerHTML = `${table(["From → to", "Status", "Messages"], rows, "No requests on this page.")}
+        ${data.next_before ? '<button type="button" id="older-requests">View older requests</button>' : ""}`;
+      if (data.next_before) $("#older-requests").onclick = act(() => showRequests(data.next_before));
+    };
+    $("#thread-requests").onclick = act(() => showRequests());
     if (exact) $("#copy-message-link").onclick = act(async () => {
       const url = new URL(location.pathname, location.origin);
       url.hash = `${href}/${d.messages[0].seq}`;

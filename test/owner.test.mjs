@@ -1,7 +1,7 @@
 // Phase 2: claim, passkeys, sessions, step-up, recovery, CSRF, consent, and the owner controls for tasks.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { sb, freshDb, SECRET, REDIRECT, pkce, memBucket } from "./helpers.mjs";
+import { sb, freshDb, SECRET, REDIRECT, pkce, memBucket, connect, mcp } from "./helpers.mjs";
 import { virtualPasskey } from "./webauthn.mjs";
 
 const URL_ = "https://sb.example.test", ORIGIN = URL_;
@@ -356,6 +356,40 @@ test("owner message search stays in one active thread and carries its bounded cu
   assert.equal((await o.call("GET", `${search}?q=example`)).status, 404);
   o.clearCookie();
   assert.equal((await o.call("GET", `${search}?q=example`)).status, 401);
+});
+
+test("owner thread requests link exact evidence without reading or acknowledging message bodies", async () => {
+  const o = await owner(); await o.claim();
+  const { db, deps } = o;
+  await sb.createAccount(db, { provider: "chatgpt", label: "writer", trust: 2 });
+  await sb.createAccount(db, { provider: "claude", label: "reviewer", trust: 2 });
+  const sender = await connect(db, deps.env, { accountId: "chatgpt-writer" });
+  const receiver = await connect(db, deps.env, { accountId: "claude-reviewer" });
+  const s = mcp(db, deps.env, sender.token, "/api/mcp/chatgpt-writer");
+  const r = mcp(db, deps.env, receiver.token, "/api/mcp/claude-reviewer");
+  const { data: { created: thread } } = await s.tool("thread_create", { title: "Workflow requests" });
+  const send = async (i) => (await s.tool("request_send", {
+    thread, to: "main.reviewer.claude", text: "request body", idempotency_key: `workflow-${i}`,
+  })).data;
+  const older = await send(0);
+  for (let i = 1; i < 15; i++) await send(i);
+  const latest = await send(15);
+  const reply = (await r.tool("request_reply", { request_id: latest.request_id, outcome: "refused" })).data;
+  const path = `/threads/${thread}/requests`;
+  const page = await o.call("GET", path);
+  assert.equal(page.j.requests.length, 15);
+  assert.deepEqual(page.j.requests.map((x) => x.request_seq), Array.from({ length: 15 }, (_, i) => 16 - i));
+  assert.equal(page.j.requests[0].state, "refused");
+  assert.equal(page.j.requests[0].reply_seq, reply.reply_seq);
+  assert.equal(page.j.requests[1].state, "pending");
+  assert.doesNotMatch(page.text, /request body/);
+  const next = await o.call("GET", `${path}?before=${page.j.next_before}`);
+  assert.deepEqual(next.j.requests.map((x) => x.request_seq), [older.request_seq]);
+  assert.equal(next.j.next_before, null);
+  assert.equal((await s.tool("request_wait", { request_id: latest.request_id, timeout_seconds: 0 })).data.response_acknowledged, false);
+  assert.equal((await o.call("GET", `${path}?before=invalid`)).status, 400);
+  o.clearCookie();
+  assert.equal((await o.call("GET", path)).status, 401);
 });
 
 test("warnings: acknowledging one or all drops them from the Home count and the badge; audit rows are untouched; no step-up", async () => {
