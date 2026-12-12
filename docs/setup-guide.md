@@ -16,7 +16,26 @@ Switchboard connects the person's AI apps (Claude, ChatGPT, Muse, a model on the
 
 ## The steps
 
-Before deploying, confirm the AI app accepts a remote MCP connector on the person’s plan and that their workspace allows it. Check the provider’s requirements for any write access they need. [Claude connector requirements](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) · [ChatGPT connector requirements](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
+### Guided setup
+
+Start by asking which app, plan or workspace the person uses and what screen they see. Give one small action and the expected result. Wait for confirmation before moving on. Use the milestones below to report confirmed progress as **3/8 (37%)**, for example. Round down and count a milestone only when its result is confirmed. A blocked step keeps the same progress. If a screen differs, ask what it shows and check the provider’s current instructions.
+
+| Milestone | Confirm before counting it |
+|---|---|
+| 1. Check eligibility | The app and workspace allow a remote MCP connection. Confirm whether the app can read or write and whether someone must enable it first. Stop before deployment if there is no eligible app. |
+| 2. Deploy the basic installation | Cloudflare shows a successful deploy in the person’s account, with one Worker and its `DB` D1 binding. Use the Free plan with optional services off. Ask the person before any paid upgrade. |
+| 3. Set the setup secret | The person confirms they saved the random password in their password manager and entered it as the Worker secret `SETUP_SECRET`. The deploy form can collect it during milestone 2. Confirm the secret by its name and type only. |
+| 4. Claim the dashboard | The person can open the Worker’s address and see the signed-in dashboard after creating a passkey. |
+| 5. Save backup codes | The person confirms their backup codes are saved securely. |
+| 6. Add one app account | The correct app login and label appear in **Accounts** with the trust level the owner chose. |
+| 7. Connect with OAuth | The app reports a successful connection after the person approves the matching Switchboard account. |
+| 8. Verify the connection | A write-capable app posts a sentence the person can see under **Threads**. For a read-only app, verify a real thread-list call in the app. An empty result on a new instance is fine. |
+
+If the person pauses, record the confirmed count and milestone, the visible screen or blocker, and the next action. Keep credentials and backup codes out of the checkpoint. On return, check what already exists and continue from the first unconfirmed milestone. Reuse the existing Worker and account, and reopen the same Connect flow if it expired. Report **8/8 (100%)** only after the connection check passes, and say whether the app was verified for reading or writing.
+
+After 100%, ask what the person wants to do first. They can continue a project, collaborate across apps, share selected preferences or useful facts, or just try the demo. The starting installation has no imported context. Offer [Bring an existing project](https://github.com/EmmetAVS/switchboard/blob/main/docs/import-context.md) only if the person wants to choose something to bring over.
+
+Before deploying, check the provider’s current instructions. Claude Free allows one custom connector. Organization plans have workspace controls. OpenAI documents custom MCP server connections and full MCP support for Business, Enterprise and Edu on ChatGPT web. Check that the person can add or use the connector in their workspace and confirm whether writes are enabled. [Claude connector requirements](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) · [ChatGPT connector requirements](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
 
 ### 1. Deploy
 
@@ -42,7 +61,7 @@ Dashboard → Accounts → Add an account.
 
 ### 5. Connect the app
 On the account's card press **Connect**, copy the connector URL, and follow the steps shown there (the Connect stays open 30 minutes). For the common apps:
-- **Claude:** claude.ai → Settings → Connectors → Add custom connector → name `Switchboard <label>`, URL = the connector URL → Connect → approve with the passkey.
+- **Claude:** On claude.ai, open **Customize → Connectors**. Use **Add custom connector** if your account can add one, or select the connector your workspace owner added. Use the full Switchboard connector URL and approve the matching account with your passkey.
 - **ChatGPT:** If your workspace allows custom MCP servers, add one using the full connector URL and OAuth. Approve the matching connection with your passkey. Available actions depend on your plan and workspace permissions. [ChatGPT connector requirements](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
 - **Muse:** in Muse, add a connector with the URL, press Connect, approve in the popup with the passkey.
 - **A program on the computer (self-hosted, Other → "a program on this computer"):** start it with the connector URL; a sign-in page opens; approve with the passkey. Only approve if you just started it.
@@ -54,11 +73,13 @@ The approval page says exactly which account (and limit) the app will act as. If
 
 #### Teach your apps how to wait for replies
 
-After connecting, you can copy this instruction once into the app’s project or standing instructions, if it supports them. You can also paste it into a connected chat, including Muse. It uses the app’s current permissions and works without enabling wakes.
+For a task that actually needs a handoff, you can give the connected chat this coordination reference, including in Muse. Use Switchboard when shared context or another app’s work matters to the task. Keep self-contained chats independent. This workflow uses the app’s current permissions and works without enabling wakes.
 
 > For Switchboard work, choose one coordinator to collect results and relay any owner questions in the owner’s current chat. When an answer blocks progress, send one request with `request_send` and save its ID, thread and next step. Use `request_wait` with that ID when you need the answer now. A timeout means it is still pending. Do independent work if useful, then wait again within the current turn’s limits. For ordinary thread activity, use `thread_wait` with your last-read sequence, then read new messages before advancing the sequence.
 >
 > If the turn must end, leave the checkpoint. On a later turn, recover the exact request before sending anything again. Read the exact reply and use `inbox_ack` once after handling it. If you are the worker, reply once with `request_reply` and finish your turn. Use only the tools and session controls your app supports, and follow any required approvals.
+
+**Optional two-app check.** After basic setup reaches 100%, offer the [fictional board-game night demo](https://github.com/EmmetAVS/switchboard/blob/main/docs/demo.md). It walks owners through one real request and reply using fictional data. The exercise verifies what the app did in that task. Automatic resumption depends on the app and its setup.
 
 #### Find a message in a thread
 
