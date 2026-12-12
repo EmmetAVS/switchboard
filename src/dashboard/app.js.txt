@@ -1051,8 +1051,8 @@ const VIEWS = {
         ${p.passkeys.length > 1 ? `<button class="danger" data-rm="${esc(k.id)}">Remove</button>` : ""}</div>`).join("")}
         <div class="row"><button id="addpk">Add a passkey</button></div><p class="muted small">Keep at least two (for example your phone and your laptop).</p></div>
       <div class="card"><h2>Updates</h2><p>Running ${esc(u.current || "")}${u.latest ? ` · latest ${esc(u.latest)}` : ""}</p>
-        <p class="muted small">Review updates manually. Verify the release signature and make a recoverable D1 backup before deploying.</p>
-        ${u.update_available ? `<div class="banner">GitHub lists a different release. Check its version and signature before using it.</div>` : `<p class="muted small">${esc(u.note || (u.latest ? "GitHub’s listed release matches this version." : "No GitHub release information."))}</p>`}</div>
+        <p class="muted small">Early-access updates use reviewed commits. Follow <code>docs/updates.md</code> in the Switchboard repository before deploying.</p>
+        ${u.update_available ? `<div class="banner">GitHub lists a different release. Check the maintainer’s update instructions before using it.</div>` : `<p class="muted small">${esc(u.note || (u.latest ? "GitHub’s listed release matches this version." : "No GitHub release information."))}</p>`}</div>
       <div class="card"><h2>Export your data</h2><p class="muted small">Every night a full copy of your notes, threads, tasks, documents' index and settings is written to your own R2 bucket and kept for 14 days. Passwords, keys and sign-in secrets are never included. Each file is plain JSON lines, so you can read it without this app.</p>
         ${x.enabled ? `${exportStatus(x.state)}
         ${x.days.length ? x.days.map((d) => `<div class="row"><b>${esc(d)}</b><button data-exday="${esc(d)}">Files</button></div><div id="ex-${esc(d)}"></div>`).join("") : `<p class="muted small">No export has finished yet. The first one runs after 02:00 Pacific, or press Export now.</p>`}
