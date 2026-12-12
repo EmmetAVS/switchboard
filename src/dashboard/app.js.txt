@@ -876,6 +876,10 @@ const VIEWS = {
         <input type="number" name="seq" min="1" step="1" required placeholder="Message number" aria-label="Message number">
         <button type="submit">Jump to message</button>${exact ? ' <button type="button" id="copy-message-link">Copy message link</button>' : ""}
       </form>
+      ${d.thread.archived ? "" : `<form class="row" id="message-search">
+        <input type="search" name="query" required minlength="2" maxlength="120" placeholder="Find text in this thread" aria-label="Find text in this thread">
+        <button type="submit">Search messages</button>
+      </form><div id="message-search-results" aria-live="polite"></div>`}
       <div id="msgs">${d.messages.map(msg).join("")}</div>
       ${d.more ? `<div class="row" id="moremsgs"><button id="loadmsgs">Load ${oldest ? "newer" : "older"} messages</button></div>` : ""}
       ${d.thread.archived ? `<div class="banner warn">This thread is archived: it is read-only for everyone until you unarchive it.</div>
@@ -886,6 +890,32 @@ const VIEWS = {
       const seq = event.currentTarget.elements.seq.valueAsNumber;
       if (Number.isSafeInteger(seq) && seq > 0) location.hash = `${href}/${seq}`;
     };
+    if ($("#message-search")) {
+      let searchRevision = 0;
+      const showMatches = async (term, before) => {
+        const revision = ++searchRevision;
+        const params = new URLSearchParams({ q: term });
+        if (before) {
+          params.set("before_at", before.created_at);
+          params.set("before_mid", before.mid);
+        }
+        const result = await api("GET", `${threadApi}/search?${params}`);
+        if (view !== gen || revision !== searchRevision) return;
+        const next = result.coverage.next_before;
+        const links = result.matches
+          .map(({ seq }) => `<li><a href="${href}/${seq}">Message #${seq}</a></li>`).join("");
+        const heading = links ? "Matching messages" : next ? "No matches on this page." : before ? "No more matches." : "No matching messages.";
+        $("#message-search-results").innerHTML = `<p>${heading}</p>${links ? `<ul>${links}</ul>` : ""}
+          <p class="muted small">Search includes the first ${result.coverage.body_characters} characters of each message. Summaries and system messages are excluded.</p>
+          ${next ? '<button type="button" id="message-search-older">Search older messages</button>' : ""}`;
+        if (next) $("#message-search-older").onclick = act(() => showMatches(term, next));
+      };
+      $("#message-search").onsubmit = act((event) => {
+        const term = event.currentTarget.elements.query.value.trim();
+        if (term.length < 2) throw new Error("Enter at least two characters to search.");
+        return showMatches(term);
+      });
+    }
     if (exact) $("#copy-message-link").onclick = act(async () => {
       const url = new URL(location.pathname, location.origin);
       url.hash = `${href}/${d.messages[0].seq}`;

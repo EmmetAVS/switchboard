@@ -60,6 +60,12 @@ After connecting, you can copy this instruction once into the app’s project or
 >
 > If the turn must end, leave the checkpoint. On a later turn, recover the exact request before sending anything again. Read the exact reply and use `inbox_ack` once after handling it. If you are the worker, reply once with `request_reply` and finish your turn. Use only the tools and session controls your app supports, and follow any required approvals.
 
+#### Find a message in a thread
+
+**Threads** opens each conversation newest first. Use **Oldest first** to read from the start or **Jump to message** if you know its number. Select a message number to open it directly, then use **Copy message link** to save its address.
+
+In an active thread, **Search messages** finds literal text in ordinary messages. Search works a page at a time and checks the beginning of long messages. If the dashboard offers **Search older messages**, there is more history to check even when the current page has no matches.
+
 ## Optional features
 
 The D1-only installation supports account setup, notes, threads, and deferred requests. Email and document storage need separate configuration. Leave them off for the first handoff.
