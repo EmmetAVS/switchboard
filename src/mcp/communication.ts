@@ -20,7 +20,7 @@ export const communicationTools: {
   name: ToolName; perm: Permission; description: string; inputSchema: Record<string, unknown>;
 }[] = [
   { name: "request_send", perm: "threads.post",
-    description: "Records one question for one recipient in an existing thread. Save its request_id and thread with your checkpoint. If you need the answer now, use request_wait with that ID. Default delivery is deferred. Intent 'async' allows a separate authorized request_dispatch. Reuse the same idempotency_key for retries.",
+    description: "Records one question for one recipient in an existing thread when the task needs a missing answer or a capability another agent can supply. Recover an existing request before sending again. Save its request_id and thread with your checkpoint. If you need the answer now, use request_wait with that ID. Default delivery is deferred. Intent 'async' allows a separate authorized request_dispatch. Reuse the same idempotency_key for retries.",
     inputSchema: schema({ thread: string, to: string, text: string, idempotency_key: string,
       intent: { type: "string", enum: ["deferred", "async"] } }, ["thread", "to", "text", "idempotency_key"]) },
   { name: "request_reply", perm: "threads.post",
