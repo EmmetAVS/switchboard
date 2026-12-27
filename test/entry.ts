@@ -45,3 +45,5 @@ export * from "../src/core/floor";
 export * from "../src/core/ownerreq";
 export * from "../src/core/text";
 export * from "../src/core/communication";
+export * from "../src/core/ideas";
+export * from "../src/core/idea-access";

@@ -57,6 +57,15 @@ export const EXPORT_EXCLUDED: Record<string, string> = {
   secrets_root: "the install's generated encryption key: never exported, downloaded or returned by any API",
   setup_root_check: "a verifier bound to the install's Worker secret, kept out of data exports",
   owner_codes: "one-time sign-in codes (hashed)", recovery_requests: "sign-in recovery state (hashed tokens)",
+  ideas: "private owner archive, outside the automated R2 export",
+  idea_identities: "private archive identity index",
+  idea_evidence: "private source evidence and provenance",
+  idea_edits: "private owner correction history",
+  idea_tombstones: "private archive deletion and import replay state",
+  idea_grant_access: "owner-authorized access for this installation's connector credentials",
+  idea_suggestions: "unverified submissions in the private archive inbox",
+  idea_suggestion_retries: "private archive inbox replay state",
+  idea_share_cards: "owner-written cards scoped to this installation's connector credentials",
 };
 
 export interface ExportState {

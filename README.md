@@ -40,7 +40,7 @@ If your assistant cannot open the link, paste the text of the [setup guide](docs
 
 Cloudflare uses the repository you choose during deployment and connects it to your Worker. Review changes before merging or pushing to that repository. Keep the original `SETUP_SECRET` unchanged after setup. It protects stored wake credentials and document links on setup-code installs. If it goes missing or changes, restore the original value in Cloudflare to resume those operations.
 
-[Setup and recovery](docs/setup-guide.md) · [Hand off a project](docs/handoff.md) · [Optional features](docs/setup-guide.md#optional-features)
+[Setup and recovery](docs/setup-guide.md) · [Hand off a project](docs/handoff.md) · [Ideas archive](docs/ideas/README.md) · [Optional features](docs/setup-guide.md#optional-features)
 
 ## Updates and support
 

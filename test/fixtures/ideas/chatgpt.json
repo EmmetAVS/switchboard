@@ -1,0 +1,42 @@
+[
+  {
+    "id": "shared-conversation",
+    "current_node": "active-answer",
+    "create_time": 1704067200,
+    "mapping": {
+      "inactive-edit": {
+        "parent": "root",
+        "message": {
+          "id": "branch-draft",
+          "author": {"role": "user"},
+          "create_time": 1704067215,
+          "content": {"content_type": "text", "parts": ["What if we printed a winter moon calendar?"]}
+        }
+      },
+      "active-answer": {
+        "parent": "active-user",
+        "message": {
+          "id": "assistant-msg",
+          "author": {"role": "assistant"},
+          "create_time": 1704067230,
+          "content": {"content_type": "text", "parts": ["What if we designed a wind-up greenhouse timer?"]}
+        }
+      },
+      "root": {"parent": null, "message": null},
+      "active-user": {
+        "parent": "root",
+        "message": {
+          "id": "shared-message",
+          "author": {"role": "user"},
+          "create_time": 1704067220.125,
+          "content": {"content_type": "text", "parts": ["What if we made a public seed exchange map? The rest of the chat is unrelated to that idea."]}
+        }
+      }
+    }
+  },
+  {
+    "id": "malformed-branch",
+    "current_node": "cycle",
+    "mapping": {"cycle": {"parent": "cycle", "message": null}}
+  }
+]

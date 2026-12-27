@@ -1,0 +1,5 @@
+{"timestamp":"2024-03-01T09:30:00.000Z","type":"session_meta","payload":{"id":"session-demo","cwd":"/Users/example/synthetic-workspace"}}
+{"timestamp":"2024-03-01T09:30:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Idea: accidentally capture a mirrored transcript event."}]}}
+{"timestamp":"2024-03-01T09:30:01.125Z","type":"event_msg","payload":{"type":"user_message","message":"What if we made a shared bicycle repair kit?","images":[]}}
+{"timestamp":"2024-03-01T09:30:01.225Z","type":"event_msg","payload":{"type":"user_message","message":"What if we made a shared bicycle repair kit?","images":[]}}
+{"timestamp":"2024-03-01T09:30:02.125Z","type":"event_msg","payload":{"type":"agent_message","message":"Maybe we could install a network of bottle return lockers."}}
