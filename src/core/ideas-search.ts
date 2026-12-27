@@ -14,13 +14,22 @@ function terms(value: string): string[] {
 // Padding makes a match on a whole token and keeps user input out of SQL syntax.
 export const ideaSearchText = (...texts: (string | null)[]) => ` ${terms(texts.join(" ")).join(" ")} `;
 
-const userEvidence = "e.idea_id = i.id AND e.attribution IN ('user', 'endorsed')";
+// A connector can describe who originated an idea, but cannot verify the user's interest.
+const userEvidence = `e.idea_id = i.id AND e.attribution IN ('user', 'endorsed')
+  AND NOT EXISTS (SELECT 1 FROM idea_autonomous_evidence ax WHERE ax.evidence_id = e.id)`;
+const autoEpisodes = `(SELECT COUNT(DISTINCT e.episode) FROM idea_evidence e
+  JOIN idea_autonomous_evidence ax ON ax.evidence_id = e.id WHERE e.idea_id = i.id)`;
+export const ideaOwnerEndorsed = `EXISTS (SELECT 1 FROM idea_evidence e WHERE ${userEvidence} AND e.attribution = 'endorsed')`;
 const episodes = `(SELECT COUNT(DISTINCT e.episode) FROM idea_evidence e WHERE ${userEvidence})`;
 const recentEpisode = `EXISTS (SELECT 1 FROM idea_evidence e WHERE ${userEvidence} AND e.episode IS NOT NULL
   GROUP BY e.episode HAVING MIN(e.at) BETWEEN ? AND ?)`;
 const CONTEXT_DAYS = 90;
 
-export const ideaSummaryColumns = `i.id, i.title, i.summary, i.status, i.suppressed, i.attribution, i.created_at, i.updated_at,
+export const ideaSummaryColumns = `i.id, i.title, i.summary, i.status, i.suppressed, i.attribution, i.updated_at,
+  CASE WHEN NOT EXISTS (SELECT 1 FROM idea_autonomous_evidence ax WHERE ax.evidence_id = i.anchor_evidence_id AND ax.timestamp_known = 0)
+    THEN i.created_at END AS created_at,
+  EXISTS (SELECT 1 FROM idea_autonomous_evidence ax WHERE ax.evidence_id = i.anchor_evidence_id) AS autonomous_origin,
+  ${autoEpisodes} AS autonomous_episodes, ${ideaOwnerEndorsed} AS independently_endorsed,
   i.constraint_text AS "constraint", i.revisit, ${episodes} AS episodes,
   (SELECT MAX(e.at) FROM idea_evidence e WHERE ${userEvidence}) AS last_user_at`;
 
@@ -34,12 +43,17 @@ export interface IdeaSummaryRow {
   constraint: string | null;
   revisit: string | null;
   episodes: number;
+  autonomous_origin: number;
+  autonomous_episodes: number;
+  independently_endorsed: number;
   last_user_at: number | null;
-  created_at: number;
+  created_at: number | null;
   updated_at: number;
 }
 
-export const ideaSummary = ({ suppressed, ...row }: IdeaSummaryRow) => ({ ...row, suppressed: suppressed === 1 });
+export const ideaSummary = ({ suppressed, autonomous_origin, independently_endorsed, ...row }: IdeaSummaryRow) => ({
+  ...row, suppressed: suppressed === 1, autonomous_origin: autonomous_origin === 1, independently_endorsed: independently_endorsed === 1,
+});
 
 function matchReason(intent: IdeaIntent, row: IdeaSummaryRow, query: string) {
   switch (intent) {

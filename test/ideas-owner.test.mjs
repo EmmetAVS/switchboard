@@ -72,7 +72,7 @@ test("Ideas starts off and every action uses full owner auth, CSRF and bounded J
 
   await ok(w.call("POST", "/recover", { code: w.code }));
   assert.equal((await w.call("GET", "/ideas/access")).status, 401);
-  for (const path of ["search", "detail", "capture", "edit", "delete", "merge", "split", "import", "share", "unshare", "suggestions/list", "suggestions/accept", "suggestions/dismiss", "access/enabled", "access/grant"]) {
+  for (const path of ["search", "detail", "capture", "edit", "delete", "merge", "split", "import", "share", "unshare", "suggestions/list", "suggestions/accept", "suggestions/dismiss", "access/enabled", "access/grant", "access/autonomous", "automatic/list"]) {
     assert.equal((await w.post(path, {})).status, 401, path);
   }
 });
@@ -203,6 +203,55 @@ test("owner opts in individual credentials, reviews suggestions and writes revoc
   assert.doesNotMatch(JSON.stringify((await w.call("GET", "/audit?limit=200")).body), /Owner-written|Unverified|brass|Unresolved fixture/);
 });
 
+test("owner can grant and revoke automatic capture independently of history access", async () => {
+  const w = await owner();
+  await ok(w.call("POST", "/accounts", { provider: "chatgpt", label: "autocapture", trust: 2 }));
+  const options = { accountId: "chatgpt-autocapture", fire: w.deps.fire };
+  const capture = await connect(w.db, w.deps.env, options);
+  const other = await connect(w.db, w.deps.env, options);
+  const access = () => ok(w.call("GET", "/ideas/access"));
+  const grant = (gid, capture, history) => w.post("access/autonomous", { gid, capture, history });
+  const recent = () => ok(w.post("automatic/list", { limit: 1 }));
+  assert.deepEqual(await recent(), { items: [], next: null });
+  assert.ok((await access()).grants.every((row) =>
+    row.trust === 2 && !row.can_review && !row.autonomous_capture && !row.history_search));
+  await ok(w.post("access/enabled", { enabled: true }));
+
+  w.advance(6 * 60_000);
+  assert.equal((await grant(capture.gid, true, true)).body.error, "needs_stepup");
+  assert.ok((await access()).grants.every((row) => !row.autonomous_capture && !row.history_search));
+  await w.stepup();
+  await ok(grant(capture.gid, true, true));
+  w.advance(6 * 60_000);
+  assert.deepEqual(await ok(grant(capture.gid, true, false)), { capture: true, history: false });
+  assert.equal((await grant(capture.gid, true, true)).body.error, "needs_stepup");
+  const optionsByGid = new Map((await access()).grants.map((row) => [row.gid, row]));
+  assert.equal(optionsByGid.get(capture.gid).autonomous_capture, true);
+  assert.equal(optionsByGid.get(capture.gid).history_search, false);
+  assert.equal(optionsByGid.get(other.gid).autonomous_capture, false);
+
+  const client = mcp(w.db, w.deps.env, capture.token, "/api/mcp/chatgpt-autocapture", w.deps.fire, null, w.clock);
+  await client.init();
+  const captured = await client.tool("idea_archive_capture", { mode: "backfill", ideas: [
+    { title: "Undated acoustic garden", attribution: "collaborative", conversation_id: "example", event_id: "concept" },
+    { title: "Epoch weather station", attribution: "user", conversation_id: "another", event_id: "concept", at: 0 },
+  ] });
+  assert.deepEqual(captured.data, { status: "received" });
+  const page = await recent();
+  assert.equal(page.items.length, 1);
+  assert.equal(page.next, 1);
+  const past = await ok(w.post("automatic/list", { offset: page.next, limit: 1 }));
+  assert.equal(past.next, null);
+  const items = [...page.items, ...past.items];
+  assert.equal(items.find((row) => row.title === "Undated acoustic garden").at, null);
+  assert.equal(items.find((row) => row.title === "Epoch weather station").at, 0);
+  assert.ok(items.every((row) => row.gid === capture.gid && !row.independently_endorsed));
+  await ok(grant(capture.gid, false, false));
+  const denied = await client.send("tools/call", { name: "idea_archive_capture", arguments: { ideas: [{ title: "Revoked entry" }] } });
+  assert.equal(denied.body.result.isError, true);
+  assert.deepEqual(await recent(), page);
+});
+
 test("reviewed import validates each batch before writes and reports partial outcomes without a transcript", async () => {
   const w = await owner();
   await ok(w.post("access/enabled", { enabled: true }));
@@ -256,6 +305,8 @@ test("the CSP dashboard script includes Ideas and validates and escapes private 
   const script = /<script nonce="[^"]+">([\s\S]+)<\/script>/.exec(raw)[1];
   assert.doesNotThrow(() => new vm.Script(script));
   assert.match(script, /\["ideas", "Ideas"/);
+  assert.match(script, /Recent automatic captures/);
+  assert.match(script, /Save archive access/);
   assert.match(script, /ideaFields\("ideas-share", \{ share: true \}\)/, "sharing starts with a blank card");
   const context = vm.createContext({
     document: { querySelector: () => ({}), addEventListener() {} },
@@ -266,6 +317,8 @@ test("the CSP dashboard script includes Ideas and validates and escapes private 
   const fields = vm.runInContext(`ideaFields("fixture", { title: ${JSON.stringify(rawInput)}, summary: ${JSON.stringify(rawInput)} })`, context);
   assert.doesNotMatch(fields, /<img/);
   assert.match(fields, /&#60;img/);
+  assert.equal(vm.runInContext("ideaTime(null)", context), "");
+  assert.notEqual(vm.runInContext("ideaTime(0)", context), "");
   assert.throws(() => vm.runInContext('checkIdeaImport([{ title: "Candidate", status: "active" }])', context), /extra fields/);
   assert.equal(vm.runInContext(`checkIdeaImport([{ title: "Candidate", source: "synthetic", event: "one",
     episode: "one", at: 100, attribution: "assistant" }]).length`, context), 1);
