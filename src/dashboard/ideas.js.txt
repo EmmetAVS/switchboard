@@ -1,0 +1,598 @@
+// The Ideas page keeps private text in the open view and JSON request bodies.
+const IDEA_MODES = {
+  history: ["History", "Browse all ideas, including closed and hidden ones. Leave the search blank to see everything."],
+  related: ["Related ideas", "Find current ideas that match the topic you enter."],
+  recommend: ["Recommendations", "Find relevant ideas you marked active or discussed independently and recently."],
+  recurring: ["Recurring ideas", "Find relevant ideas with recent, independent discussions you contributed to."],
+  reconsider: ["Reconsider", "Search deferred ideas by the obstacle or condition that might have changed."],
+};
+const ideaModeHelp = (mode) => `${IDEA_MODES[mode][1]} ${mode === "history"
+  ? "Use at most 24 distinct search words." : "Use 2–24 distinct topic words."}`;
+const IDEA_STATUS = { unknown: "Unknown", exploratory: "Exploratory", active: "Active", deferred: "Deferred", abandoned: "Abandoned", rejected: "Rejected" };
+const IDEA_ORIGIN = { user: "User", assistant: "Assistant", collaborative: "Collaborative", endorsed: "Endorsed by user", acknowledged: "Acknowledged by user", unknown: "Unknown" };
+const ideaTime = (at) => at == null ? "" : new Date(at).toLocaleString();
+const ideaPost = (path, body) => api("POST", `/ideas/${path}`, body);
+const ideaVisible = (text) => text.replace(UNSEEN, (c) => `[U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}]`);
+const ideaCred = (grant) => ideaVisible(`${grant.client_name || "Connector"} · ${grant.account_name || grant.account_id} · ${grant.gid}`);
+const ideaTag = (idea) => `<span class="chip">${esc(IDEA_STATUS[idea.status])}</span>${idea.suppressed ? '<span class="chip warn">Hidden from contextual search</span>' : ""}`;
+const ideaNote = (text) => text ? `<p class="ideas-text">${shown(text)}</p>` : "";
+const ideaConditions = (idea) => [idea.constraint && ["Constraint", idea.constraint], idea.revisit && ["Revisit when", idea.revisit]]
+  .filter(Boolean).map(([label, value]) => `<p class="ideas-text"><b>${label}</b> ${shown(value)}</p>`).join("");
+const ideaPageButtons = (offset, next) => offset || next !== null ? `<div class="row ideas-pager">
+  <button type="button" class="small" data-prev${offset ? "" : " disabled"}>Previous</button>
+  <button type="button" class="small" data-next${next === null ? " disabled" : ""}>Next</button></div>` : "";
+
+function ideaFields(prefix, { title = "", summary = "", share = false } = {}) {
+  return `<label for="${prefix}-title">${share ? "Card title" : "Title"}</label>
+  <input id="${prefix}-title" name="title" autocomplete="off" required maxlength="${share ? 160 : 240}" value="${esc(title)}">
+  <label for="${prefix}-summary">${share ? "Card summary" : "Details"} <span class="muted">(optional)</span></label>
+  <textarea id="${prefix}-summary" name="summary" autocomplete="off" maxlength="${share ? 2400 : 4000}" rows="3">${esc(summary)}</textarea>`;
+}
+
+function ideaForm(form, fn) {
+  form.onsubmit = act(async (event) => {
+    const button = event.submitter ?? form.querySelector('button[type="submit"]');
+    if (button.disabled) return;
+    button.disabled = true;
+    try { await fn(form); }
+    finally { button.disabled = false; }
+  });
+}
+
+function ideaCaptureForm(form, ideaId, onSaved) {
+  // A lost response can be retried without adding another discussion.
+  let attempt;
+  ideaForm(form, async (f) => {
+    const fields = new FormData(f);
+    const input = { title: String(fields.get("title")).trim(), summary: String(fields.get("summary")).trim() };
+    if (ideaId) Object.assign(input, {
+      idea_id: ideaId, separate_discussion: fields.has("separate_discussion"), endorsement: fields.has("endorsement"),
+    });
+    if (!input.title) throw new Error("Enter a title.");
+    const signature = JSON.stringify(input);
+    if (attempt?.signature !== signature) attempt = { signature, key: crypto.randomUUID() };
+    const result = await ideaPost("capture", { ...input, retry_key: attempt.key });
+    if (!result.id) throw new Error("This capture was deleted. Change the draft to start a new capture.");
+    f.reset();
+    attempt = null;
+    await onSaved(result);
+  });
+}
+
+async function ideasView() {
+  const root = $("#vb"), current = gen;
+  const live = () => current === gen && root.isConnected;
+  const el = (selector) => root.querySelector(selector);
+  let access = await api("GET", "/ideas/access");
+  if (!live()) return;
+  let search = { intent: "history", query: "", offset: 0, limit: 16 }, page = { rows: [], next: null };
+  let needsSearch = false;
+  let detail = null, detailLoad = 0, searchLoad = 0, inboxLoad = 0, inboxOffset = 0, inbox = null;
+  root.innerHTML = `<div id="ideas-access"></div>
+  <div class="ideas-layout">
+    <main class="ideas-main" aria-label="Idea archive">
+      <section class="card ideas-card" id="ideas-history" aria-labelledby="ideas-history-title">
+        <h2 id="ideas-history-title" tabindex="-1">Browse archive</h2>
+        <form id="ideas-search" class="ideas-form" autocomplete="off">
+          <div class="ideas-search-fields">
+            <div><label for="ideas-mode">Search mode</label><select id="ideas-mode" name="intent" aria-describedby="ideas-mode-help">
+              ${Object.entries(IDEA_MODES).map(([value, [label]]) => `<option value="${value}">${label}</option>`).join("")}</select></div>
+            <div><label for="ideas-query">Search terms</label><div class="ideas-query-row">
+              <input type="search" name="query" id="ideas-query" maxlength="500" autocomplete="off" aria-describedby="ideas-mode-help">
+              <button class="primary" type="submit">Search</button></div></div>
+          </div>
+          <p class="muted small" id="ideas-mode-help">${ideaModeHelp("history")}</p>
+        </form>
+        <div id="ideas-results" aria-live="polite">${skel()}</div>
+      </section>
+      <section class="card ideas-card" id="ideas-detail" aria-label="Idea detail" hidden></section>
+    </main>
+    <aside class="ideas-aside" aria-label="Capture and review">
+      <div id="ideas-capture"></div>
+      <details class="card ideas-card ideas-disclosure" id="ideas-inbox">
+        <summary>Connector suggestions</summary>
+        <p class="muted small">Review material sent by connected apps. Saving it records assistant evidence.</p>
+        <div id="ideas-suggestions" aria-live="polite"></div>
+      </details>
+      <details class="card ideas-card ideas-disclosure">
+        <summary>Import reviewed ideas</summary>
+        <div id="ideas-import"></div>
+      </details>
+    </aside>
+  </div>`;
+
+  function drawAccess() {
+    const box = el("#ideas-access");
+    const wasOpen = box.querySelector("details")?.open;
+    box.innerHTML = `<section class="card ideas-card ideas-access">
+      <div class="ideas-between"><div><h2>Archive <span class="chip ${access.enabled ? "ok" : ""}">${access.enabled ? "On" : "Off"}</span></h2>
+        <p class="muted small">${access.enabled ? "Saved ideas and their history are private. You can write a share card for a selected connector."
+          : "Turn on Ideas to save ideas or allow connector access. You can still browse and manage saved history."}</p></div>
+        <button type="button" class="${access.enabled ? "" : "primary"}" id="ideas-toggle">${access.enabled ? "Turn off" : "Turn on Ideas"}</button>
+      </div>
+      <details${wasOpen ? " open" : ""}><summary>Connector access</summary>
+        <p class="muted small">Choose permissions for each eligible Core connector. Search access lets a connector find the share cards you write for it.</p>
+        ${access.grants.length ? access.grants.map((grant) => `<form class="ideas-grant" data-grant="${esc(grant.gid)}">
+          <p><b>${shown(grant.client_name || "Connector")}</b> <span class="muted">${shown(grant.account_name || grant.account_id)}</span></p>
+          <p class="idtag">${esc(grant.gid)}${grant.created_at == null ? "" : ` · Connected ${esc(ideaTime(grant.created_at))}`}</p>
+          <fieldset${access.enabled ? "" : " disabled"}><legend class="ideas-sr">Permissions for ${esc(ideaCred(grant))}</legend>
+            <label><input type="checkbox" name="capture"${grant.capture ? " checked" : ""}> Submit suggestions</label>
+            <label><input type="checkbox" name="search"${grant.search ? " checked" : ""}> Search share cards</label>
+            <button type="submit" class="small">Save permissions</button></fieldset>
+        </form>`).join("") : empty("No eligible Core connectors", "New connections start with Ideas permissions off.", true)}
+      </details>
+    </section>`;
+    box.querySelector("#ideas-toggle").onclick = act(async () => {
+      if (access.enabled && !await ask("Turn off Ideas?\n\nThis pauses capture and clears all Ideas permissions and share cards. Saved history and pending suggestions remain available.", { ok: "Turn off" })) return;
+      await ideaPost("access/enabled", { enabled: !access.enabled });
+      await refreshAccess(true);
+      if (live()) {
+        el("#ideas-toggle").focus();
+        toast(access.enabled ? "Ideas is on" : "Ideas is off");
+      }
+    });
+    box.querySelectorAll("[data-grant]").forEach((form) => ideaForm(form, async (f) => {
+      const fields = new FormData(f), gid = f.dataset.grant, capture = fields.has("capture"), shares = fields.has("search");
+      const prior = access.grants.find((grant) => grant.gid === gid);
+      if (prior?.search && !shares && !await ask("Remove search access?\n\nThis also removes the share cards written for this connector.", { ok: "Remove access" })) return;
+      await ideaPost("access/grant", { gid, capture, search: shares });
+      await refreshAccess();
+      if (live()) {
+        [...el("#ideas-access").querySelectorAll("[data-grant]")].find((row) => row.dataset.grant === gid)?.querySelector("button").focus();
+        toast("Connector permissions saved");
+      }
+    }));
+  }
+
+  async function refreshAccess(enableChanged = false) {
+    access = await api("GET", "/ideas/access");
+    if (!live()) return;
+    drawAccess();
+    if (enableChanged) drawCapture();
+    if (detail) await openIdea(detail.idea.id, false);
+    if (inbox) drawInbox();
+    syncImport();
+  }
+
+  function drawCapture() {
+    const box = el("#ideas-capture");
+    box.innerHTML = `<section class="card ideas-card">${access.enabled ? `<h2>Quick capture</h2>
+      <form class="ideas-form" id="ideas-new">
+        ${ideaFields("ideas-new")}
+        <button type="submit" class="primary">Save idea</button>
+      </form>` : '<h2>Quick capture</h2><p class="small muted">Available when Ideas is on.</p>'}</section>`;
+    const form = box.querySelector("form");
+    if (form) ideaCaptureForm(form, null, async (result) => {
+      if (!live()) return;
+      toast(result.duplicate ? "Already saved" : "Idea saved");
+      await afterSave(result.id);
+    });
+  }
+
+  function drawResults() {
+    const box = el("#ideas-results");
+    const message = search.intent === "history" ? (search.query ? "No matching ideas in your archive." : "No ideas in your archive yet.")
+      : (search.query ? "No relevant ideas for this search." : "Enter a topic or condition to search.");
+    box.innerHTML = `${page.rows.length ? `<p class="small muted" role="status">Showing ${search.offset + 1}–${search.offset + page.rows.length}</p>
+      <ul class="ideas-results-list">${page.rows.map((idea) => `<li>
+        <button type="button" data-idea="${esc(idea.id)}" class="ideas-result">
+          <span class="ideas-result-title">${shown(idea.title)}</span>
+          ${idea.summary ? `<span class="ideas-preview-text">${shown(idea.summary)}</span>` : ""}
+          <span class="row small">${ideaTag(idea)}<span class="muted">${esc(IDEA_ORIGIN[idea.attribution])} · ${idea.episodes} independent discussion${idea.episodes === 1 ? "" : "s"}</span></span>
+          ${search.intent !== "history" ? `<span class="small muted">${esc(idea.reason ?? "")}</span>` : ""}
+        </button></li>`).join("")}</ul>` : empty(message, null, true)}${ideaPageButtons(search.offset, page.next)}`;
+    box.querySelectorAll("[data-idea]").forEach((button) => button.onclick = act(() => openIdea(button.dataset.idea)));
+    box.querySelector("[data-prev]")?.addEventListener("click", act(() => loadResults({ offset: Math.max(0, search.offset - search.limit) })));
+    box.querySelector("[data-next]")?.addEventListener("click", act(() => loadResults({ offset: page.next })));
+  }
+
+  async function loadResults(change = {}, submitted = false) {
+    if (needsSearch && !submitted) return;
+    const ticket = ++searchLoad, input = { ...search, ...change }, box = el("#ideas-results");
+    box.setAttribute("aria-busy", "true");
+    try {
+      const result = await ideaPost("search", input);
+      if (!live() || ticket !== searchLoad) return;
+      search = input;
+      page = result;
+      needsSearch = false;
+      drawResults();
+    } finally {
+      if (ticket === searchLoad) box.removeAttribute("aria-busy");
+    }
+  }
+
+  function showArchive() {
+    detail = null;
+    detailLoad++;
+    el("#ideas-detail").hidden = true;
+    el("#ideas-detail").replaceChildren();
+    el("#ideas-history").hidden = false;
+    el("#ideas-history-title").focus();
+    if (inbox) drawInbox();
+  }
+
+  async function openIdea(id, focus = true) {
+    const ticket = ++detailLoad;
+    const result = await ideaPost("detail", { id });
+    if (!live() || ticket !== detailLoad) return;
+    detail = result;
+    el("#ideas-history").hidden = true;
+    el("#ideas-detail").hidden = false;
+    drawDetail();
+    if (inbox) drawInbox();
+    if (focus) el("#ideas-detail-title").focus();
+  }
+
+  async function afterSave(id) {
+    await openIdea(id);
+    if (live()) await loadResults({ offset: 0 });
+  }
+
+  function drawDetail() {
+    const { idea, shares } = detail, box = el("#ideas-detail"), editable = !idea.suppressed && !["abandoned", "rejected"].includes(idea.status);
+    const destinations = access.grants.filter((grant) => grant.search);
+    const previous = (edit) => `<li><p class="small muted">${esc(ideaTime(edit.at))} · ${{ edit: "Before correction", merge: "Merged record", split: "Before split" }[edit.kind]}</p>
+      <div class="row"><b>${shown(edit.title)}</b>${ideaTag(edit)}</div>${ideaNote(edit.summary)}${ideaConditions(edit)}</li>`;
+    const evidence = (entry) => `<li><p class="small muted">${esc(ideaTime(entry.at))} · ${esc(IDEA_ORIGIN[entry.attribution])}
+      ${entry.source ? ` · ${shown(entry.source)}` : ""}</p>
+      <b>${shown(entry.title)}</b>${ideaNote(entry.summary)}${ideaConditions(entry)}
+      <details><summary class="small">Provenance</summary>
+        <dl class="ideas-provenance">
+          <dt>Captured at</dt><dd>${esc(ideaTime(entry.captured_at))}</dd>
+          <dt>Source event</dt><dd>${entry.event ? shown(entry.event) : "Unrecorded"}</dd>
+          <dt>Discussion</dt><dd>${entry.episode ? shown(entry.episode) : "No independent discussion recorded"}</dd>
+          ${entry.original_idea_id === idea.id ? "" : `<dt>Original record</dt><dd>${esc(entry.original_idea_id)}</dd>`}
+        </dl>
+        ${entry.anchor ? '<p class="small muted">The founding capture stays with this idea.</p>' : idea.evidence.length > 1
+          ? `<button type="button" class="small" data-split="${esc(entry.id)}">Move to a separate idea</button>` : ""}
+      </details></li>`;
+    box.innerHTML = `<header class="ideas-detail-head">
+      <button type="button" class="small ghost" id="ideas-back">← Back to archive</button>
+      <h2 id="ideas-detail-title" tabindex="-1">${shown(idea.title)}</h2>
+      <div class="row">${ideaTag(idea)}<span class="small muted">Origin: ${esc(IDEA_ORIGIN[idea.attribution])}</span></div>
+      <p class="small muted">${idea.episodes} independent discussion${idea.episodes === 1 ? "" : "s"}${idea.last_user_at != null ? ` · Last user evidence ${esc(ideaTime(idea.last_user_at))}` : ""}</p>
+      ${ideaNote(idea.summary)}${ideaConditions(idea)}
+    </header>
+    ${access.enabled ? `<details open><summary>Add a development</summary>
+      <form class="ideas-form" id="ideas-append">
+        ${ideaFields("ideas-append")}
+        <label><input type="checkbox" name="separate_discussion"> This came from a separate discussion</label>
+        <label><input type="checkbox" name="endorsement"> Record my explicit endorsement</label>
+        <button type="submit" class="primary">Append to history</button>
+      </form></details>` : ""}
+    <details id="ideas-correction"><summary>Correct or update status</summary>
+      <form class="ideas-form" id="ideas-edit">
+        ${ideaFields("ideas-edit", idea)}
+        <label for="ideas-status">Status</label>
+        <select id="ideas-status" name="status">
+          ${Object.entries(IDEA_STATUS).map(([value, label]) => `<option value="${value}"${idea.status === value ? " selected" : ""}>${label}</option>`).join("")}
+        </select>
+        <label for="ideas-constraint">Constraint <span class="muted">(optional)</span></label>
+        <input id="ideas-constraint" name="constraint" maxlength="1000" autocomplete="off" value="${esc(idea.constraint)}">
+        <label for="ideas-revisit">Revisit when <span class="muted">(optional)</span></label>
+        <input id="ideas-revisit" name="revisit" maxlength="1000" autocomplete="off" value="${esc(idea.revisit)}">
+        <label><input type="checkbox" name="suppressed"${idea.suppressed ? " checked" : ""}> Hide from contextual search</label>
+        ${shares.length ? '<p class="small muted">Changing this idea revokes its share cards.</p>' : ""}
+        <button type="submit" class="primary">Save correction</button>
+      </form>
+    </details>
+    <details open><summary>History · ${idea.evidence.length + idea.edits.length}</summary>
+      ${idea.evidence.length ? `<h3>Source evidence</h3><ol class="ideas-timeline">${[...idea.evidence].reverse().map(evidence).join("")}</ol>` : ""}
+      ${idea.edits.length ? `<h3>Prior versions</h3><ol class="ideas-timeline">${[...idea.edits].reverse().map(previous).join("")}</ol>` : ""}
+    </details>
+    <details id="ideas-sharing"><summary>Share cards${shares.length ? ` · ${shares.length}` : ""}</summary>
+      <p class="small muted">Write a card with exactly what the selected connector may find. Source evidence stays private.</p>
+      ${shares.map((card) => {
+        const grant = access.grants.find((item) => item.gid === card.gid);
+        return `<div class="ideas-item"><p><b>${shown(card.title)}</b></p>${ideaNote(card.summary)}
+          <p class="small muted">${shown(grant ? ideaCred(grant) : card.gid)}</p>
+          <button type="button" class="small" data-unshare="${esc(card.gid)}">Revoke card</button></div>`;
+      }).join("")}
+      ${access.enabled && editable && destinations.length ? `<form class="ideas-form" id="ideas-share">
+        <label for="ideas-destination">Connector credential</label>
+        <select id="ideas-destination" name="gid" required><option value="">Choose a connector</option>
+          ${destinations.map((grant) => `<option value="${esc(grant.gid)}">${esc(ideaCred(grant))}</option>`).join("")}
+        </select>
+        ${ideaFields("ideas-share", { share: true })}
+        <button type="submit" class="primary">Publish card</button>
+      </form>` : `<p class="small muted">${!access.enabled ? "Turn on Ideas to publish a card." : !editable
+        ? "Restore this idea to contextual search before sharing." : "Grant search access to a connector before publishing a card."}</p>`}
+    </details>
+    <details id="ideas-maintenance"><summary>Merge or delete</summary>
+      <p class="small muted">Merge another idea into this one. Its evidence and prior versions move here.</p>
+      <form class="ideas-form" id="ideas-merge-search">
+        <label for="ideas-merge-query">Find the idea to merge</label>
+        <div class="ideas-query-row"><input type="search" id="ideas-merge-query" name="query" maxlength="500" required autocomplete="off" aria-describedby="ideas-merge-help">
+          <button type="submit" class="small">Find</button></div>
+        <p class="small muted" id="ideas-merge-help">Use up to 24 distinct search words.</p>
+      </form>
+      <div id="ideas-merge-results" aria-live="polite"></div>
+      <button type="button" class="bad small" id="ideas-delete">Delete idea…</button>
+    </details>`;
+    wireDetail(box, idea);
+  }
+
+  function wireDetail(box, idea) {
+    const id = idea.id, append = box.querySelector("#ideas-append");
+    const refresh = async (section) => {
+      if (!live() || detail?.idea.id !== id) return;
+      await openIdea(id, false);
+      if (!live() || detail?.idea.id !== id) return;
+      if (!section) { box.querySelector("#ideas-append-title")?.focus(); return; }
+      const updated = box.querySelector(section);
+      updated.open = true;
+      updated.querySelector("summary").focus();
+    };
+    box.querySelector("#ideas-back").onclick = showArchive;
+    if (append) ideaCaptureForm(append, id, async (result) => {
+      if (!live()) return;
+      toast(result.duplicate ? "Already recorded" : "Development added");
+      await refresh();
+    });
+    const edit = box.querySelector("#ideas-edit"), initial = new FormData(edit);
+    ideaForm(edit, async (f) => {
+      const values = new FormData(f), change = {};
+      for (const key of ["title", "summary", "status", "constraint", "revisit"]) {
+        const value = String(values.get(key)).trim();
+        if (value !== String(initial.get(key)).trim()) change[key] = value;
+      }
+      if (values.has("suppressed") !== idea.suppressed) change.suppressed = values.has("suppressed");
+      if (!Object.keys(change).length) { toast("No changes to save"); return; }
+      await ideaPost("edit", { id, ...change });
+      if (!live()) return;
+      toast("Correction saved");
+      await refresh("#ideas-correction");
+      await loadResults();
+    });
+    const share = box.querySelector("#ideas-share");
+    if (share) ideaForm(share, async (f) => {
+      const fields = new FormData(f);
+      const gid = String(fields.get("gid")), title = String(fields.get("title")).trim(), summary = String(fields.get("summary")).trim();
+      const grant = access.grants.find((item) => item.gid === gid);
+      if (!await ask(`Publish this share card?\n\n${grant ? ideaCred(grant) : "The selected connector"} can find this exact card. Publishing replaces its previous card for this idea.\n\n${ideaVisible(title)}${summary ? `\n${ideaVisible(summary)}` : ""}`, { ok: "Publish card" })) return;
+      await ideaPost("share", { id, gid, title, summary });
+      if (!live()) return;
+      toast("Share card published");
+      await refresh("#ideas-sharing");
+    });
+    box.querySelectorAll("[data-unshare]").forEach((button) => button.onclick = act(async () => {
+      await ideaPost("unshare", { id, gid: button.dataset.unshare });
+      if (!live()) return;
+      toast("Share card revoked");
+      await refresh("#ideas-sharing");
+    }));
+    box.querySelectorAll("[data-split]").forEach((button) => button.onclick = act(async () => {
+      if (!await ask("Move this evidence to a separate idea?\n\nThe rest of this history stays here. Any share cards for this idea will be revoked.", { ok: "Split idea" })) return;
+      const result = await ideaPost("split", { id, evidence_id: button.dataset.split });
+      if (!live()) return;
+      toast("Separate idea created");
+      await afterSave(result.id);
+    }));
+    ideaForm(box.querySelector("#ideas-merge-search"), async (f) => {
+      const query = String(new FormData(f).get("query")).trim();
+      if (!query) throw new Error("Enter words from the idea to merge.");
+      const { rows } = await ideaPost("search", { intent: "history", query, limit: 10 });
+      if (!live() || !f.isConnected) return;
+      const results = box.querySelector("#ideas-merge-results"), others = rows.filter((row) => row.id !== id);
+      results.innerHTML = others.length ? `<ul class="ideas-flat-list">${others.map((row) => `<li class="ideas-item">
+        <b>${shown(row.title)}</b>${ideaNote(row.summary)}<div class="row small">${ideaTag(row)}<span class="muted">Saved ${esc(ideaTime(row.created_at))}</span></div>
+        <button type="button" class="small" data-merge="${esc(row.id)}">Merge this idea…</button></li>`).join("")}</ul>`
+        : empty("No other matching ideas. Try different search terms.", null, true);
+      results.querySelectorAll("[data-merge]").forEach((button) => button.onclick = act(async () => {
+        if (!await ask("Merge these ideas?\n\nThis idea keeps its title, details, constraint and revisit condition. The other idea’s evidence and prior versions move here.\n\nIf either idea is hidden from contextual search, the merged idea stays hidden. The merged status is Rejected if either is rejected, otherwise Abandoned if either is abandoned, otherwise Deferred if either is deferred. In all other cases, this idea keeps its status.\n\nShare cards for both ideas will be revoked.", { ok: "Merge ideas" })) return;
+        await ideaPost("merge", { target_id: id, other_id: button.dataset.merge });
+        if (!live()) return;
+        toast("Ideas merged");
+        await refresh("#ideas-maintenance");
+        await loadResults();
+      }));
+    });
+    box.querySelector("#ideas-delete").onclick = act(async () => {
+      if (!await ask("Permanently delete this idea?\n\nThis removes the idea, its evidence, prior versions and share cards. Replaying known source events cannot restore it.", { ok: "Delete idea", danger: true })) return;
+      await ideaPost("delete", { id });
+      if (!live()) return;
+      showArchive();
+      toast("Idea deleted");
+      await loadResults({ offset: 0 });
+    });
+  }
+
+  function drawInbox() {
+    const box = el("#ideas-suggestions");
+    if (!inbox) return;
+    box.innerHTML = `${inbox.rows.length ? inbox.rows.map((suggestion) => {
+      const grant = access.grants.find((item) => suggestion.gid === item.gid);
+      return `<article class="ideas-item">
+        <p class="small muted">${shown(suggestion.agent_id)} · ${esc(ideaTime(suggestion.created_at))}</p>
+        <p class="ideas-text"><b>${shown(suggestion.title)}</b></p>${ideaNote(suggestion.summary)}
+        <p class="small muted">${shown(grant ? ideaCred(grant) : `Credential ${suggestion.gid}`)}</p>
+        <div class="row">
+          ${access.enabled ? `<button type="button" class="small" data-accept="${esc(suggestion.id)}">Save suggestion</button>
+            ${detail ? `<button type="button" class="small" data-link="${esc(suggestion.id)}">Add to open idea</button>` : ""}` : ""}
+          <button type="button" class="small ghost" data-dismiss="${esc(suggestion.id)}">Dismiss</button>
+        </div>
+      </article>`;
+    }).join("") : empty("No pending suggestions.", null, true)}${ideaPageButtons(inboxOffset, inbox.next)}`;
+    box.querySelector("[data-prev]")?.addEventListener("click", act(() => loadInbox(Math.max(0, inboxOffset - 8))));
+    box.querySelector("[data-next]")?.addEventListener("click", act(() => loadInbox(inbox.next)));
+    box.querySelectorAll("[data-dismiss]").forEach((button) => button.onclick = act(async () => {
+      await ideaPost("suggestions/dismiss", { id: button.dataset.dismiss });
+      if (!live()) return;
+      toast("Suggestion dismissed");
+      await loadInbox();
+    }));
+    box.querySelectorAll("[data-accept], [data-link]").forEach((button) => button.onclick = act(async () => {
+      const ideaId = button.dataset.link ? detail?.idea.id : undefined;
+      const result = await ideaPost("suggestions/accept", { id: button.dataset.link ?? button.dataset.accept, idea_id: ideaId });
+      if (!live()) return;
+      toast("Suggestion saved as assistant evidence");
+      await loadInbox();
+      if (result.id && live()) await afterSave(result.id);
+    }));
+  }
+
+  async function loadInbox(offset = inboxOffset) {
+    const ticket = ++inboxLoad, box = el("#ideas-suggestions");
+    box.setAttribute("aria-busy", "true");
+    try {
+      const result = await ideaPost("suggestions/list", { limit: 8, offset });
+      if (!live() || ticket !== inboxLoad) return;
+      if (offset && !result.rows.length) return loadInbox(Math.max(0, offset - 8));
+      inboxOffset = offset;
+      inbox = result;
+      drawInbox();
+    } finally {
+      if (ticket === inboxLoad) box.removeAttribute("aria-busy");
+    }
+  }
+
+  let importRows = [], importOffset = 0, importBusy = false, importPick = 0;
+  const importBox = el("#ideas-import");
+  importBox.innerHTML = `<p class="small muted">Choose a local JSON array of idea candidates. Review the records here before sending selected ideas to Switchboard.</p>
+    <label for="ideas-file">Candidate file</label>
+    <input id="ideas-file" type="file" accept=".json,application/json">
+    <p class="small muted">Up to 1,000 records and 5 MB per file.</p>
+    <p class="small" id="ideas-import-progress" role="status"></p>
+    <div id="ideas-import-preview"></div>
+    <form id="ideas-import-form" class="ideas-form" hidden>
+      <label><input id="ideas-import-confirm" type="checkbox" required> I reviewed the selected records</label>
+      <button type="submit" class="primary">Import selected</button>
+      <p class="small muted" id="ideas-import-paused" hidden>Turn on Ideas to import these records.</p>
+    </form>`;
+  const fileInput = el("#ideas-file"), importForm = el("#ideas-import-form"), preview = el("#ideas-import-preview");
+  const importStatus = el("#ideas-import-progress"), confirmImport = el("#ideas-import-confirm");
+  const importButton = importForm.querySelector("button");
+
+  function pendingImport() {
+    return importRows.filter((row) => row.selected && (!row.outcome || row.outcome === "failed"));
+  }
+
+  function syncImport() {
+    const count = pendingImport().length;
+    importForm.hidden = count === 0 && !importBusy;
+    importButton.textContent = importBusy ? "Importing…" : `Import ${count} selected`;
+    importButton.disabled = importBusy || !count || !access.enabled;
+    confirmImport.disabled = importBusy || !access.enabled;
+    fileInput.disabled = importBusy;
+    el("#ideas-import-paused").hidden = access.enabled;
+  }
+
+  function drawImport() {
+    const size = 8, rows = importRows.slice(importOffset, importOffset + size), next = importOffset + size < importRows.length ? importOffset + size : null;
+    const outcomes = { saved: "Saved", duplicate: "Already saved", deleted: "Previously deleted", failed: "Retry needed" };
+    preview.innerHTML = importRows.length ? `<p class="small muted">Records ${importOffset + 1}–${importOffset + rows.length} of ${importRows.length}</p>
+      <ol class="ideas-flat-list" start="${importOffset + 1}">${rows.map(({ record, index, selected, outcome, issue }) => `<li class="ideas-item">
+        <details><summary>${shown(record.title)}</summary>
+          ${ideaNote(record.summary)}
+          <dl class="ideas-provenance"><dt>Attribution</dt><dd>${esc(IDEA_ORIGIN[record.attribution])}</dd>
+            <dt>Date</dt><dd>${esc(ideaTime(record.at))}</dd>
+            <dt>Source</dt><dd>${shown(record.source)}</dd>
+            <dt>Event</dt><dd>${shown(record.event)}</dd>
+            <dt>Discussion</dt><dd>${shown(record.episode)}</dd></dl>
+        </details>
+        ${outcome ? `<p class="small${outcome === "failed" ? " ideas-import-error" : ""}">${outcomes[outcome]}${issue ? ` · ${esc(issue)}` : ""}</p>` : ""}
+        ${!outcome || outcome === "failed" ? `<label class="small"><input type="checkbox" data-include="${index}"
+          aria-label="Include record ${index + 1}: ${esc(record.title)}"${selected ? " checked" : ""}${importBusy ? " disabled" : ""}> Include</label>` : ""}
+      </li>`).join("")}</ol>${ideaPageButtons(importOffset, next)}` : "";
+    preview.querySelectorAll("[data-include]").forEach((input) => input.onchange = () => {
+      importRows[Number(input.dataset.include)].selected = input.checked;
+      confirmImport.checked = false;
+      syncImport();
+    });
+    preview.querySelector("[data-prev]")?.addEventListener("click", () => { importOffset -= size; drawImport(); preview.querySelector("[data-prev]")?.focus(); });
+    preview.querySelector("[data-next]")?.addEventListener("click", () => { importOffset = next; drawImport(); preview.querySelector("[data-prev]")?.focus(); });
+    syncImport();
+  }
+
+  fileInput.onchange = act(async () => {
+    const file = fileInput.files[0], ticket = ++importPick;
+    importRows = [];
+    importOffset = 0;
+    confirmImport.checked = false;
+    importStatus.textContent = "";
+    drawImport();
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) throw new Error("The candidate file exceeds 5 MB.");
+    let rows;
+    try { rows = JSON.parse(await file.text()); }
+    catch { throw new Error("Choose a valid JSON array of idea candidates."); }
+    if (!live() || ticket !== importPick) return;
+    importRows = checkIdeaImport(rows).map((record, index) => ({ record, index, selected: true }));
+    drawImport();
+    importStatus.textContent = `${importRows.length} records ready for review. No records have been sent.`;
+  });
+  ideaForm(importForm, async () => {
+    if (!confirmImport.checked || importBusy || !access.enabled) return;
+    const pending = pendingImport();
+    if (!pending.length) return;
+    importBusy = true;
+    drawImport();
+    preview.setAttribute("aria-busy", "true");
+    let completed = 0;
+    let interrupted = false;
+    try {
+      for (let start = 0; start < pending.length && live(); start += 6) {
+        const batch = pending.slice(start, start + 6);
+        importStatus.textContent = `Importing records. ${completed} of ${pending.length} processed.`;
+        const { results } = await ideaPost("import", { confirmed: true, records: batch.map((row) => row.record) });
+        for (const [index, result] of results.entries()) Object.assign(batch[index], result);
+        completed += results.length;
+      }
+    } catch (error) {
+      interrupted = true;
+      if (live() && error.message !== "signed out") toast(error.message, "bad");
+    } finally {
+      importBusy = false;
+      if (live()) {
+        confirmImport.checked = false;
+        preview.removeAttribute("aria-busy");
+        drawImport();
+        const count = (outcome) => importRows.filter((row) => row.outcome === outcome).length;
+        importStatus.textContent = `${count("saved")} saved, ${count("duplicate")} already saved, ${count("deleted")} previously deleted, ${count("failed")} failed. ${pendingImport().length} selected records remaining.${interrupted ? " You can retry the remaining records." : ""}`;
+        if (completed) await loadResults({ offset: 0 });
+      }
+    }
+  });
+
+  const filter = el("#ideas-search");
+  const mode = el("#ideas-mode"), query = el("#ideas-query");
+  mode.onchange = () => {
+    el("#ideas-mode-help").textContent = ideaModeHelp(mode.value);
+    query.required = mode.value !== "history";
+    searchLoad++;
+    needsSearch = true;
+    const results = el("#ideas-results");
+    results.removeAttribute("aria-busy");
+    results.innerHTML = empty("Run a search in the selected mode.", null, true);
+  };
+  ideaForm(filter, () => loadResults({ intent: mode.value, query: query.value.trim(), offset: 0 }, true));
+  el("#ideas-inbox").addEventListener("toggle", act(async () => {
+    if (el("#ideas-inbox").open && !inbox) await loadInbox();
+  }));
+  drawAccess();
+  drawCapture();
+  syncImport();
+  await loadResults();
+}
+
+function checkIdeaImport(rows) {
+  if (!Array.isArray(rows) || !rows.length || rows.length > 1000) throw new Error("Choose a JSON array with 1 to 1,000 idea records.");
+  const allowed = ["title", "summary", "source", "event", "episode", "at", "attribution"];
+  const maxLength = { title: 240, summary: 4000, source: 320, event: 320, episode: 320 };
+  const controls = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+  for (const [index, row] of rows.entries()) {
+    const invalid = (reason) => { throw new Error(`Record ${index + 1} ${reason}.`); };
+    if (!row || Object.getPrototypeOf(row) !== Object.prototype || Object.keys(row).some((key) => !allowed.includes(key))) invalid("has extra fields or is not an idea record");
+    for (const [field, max] of Object.entries(maxLength)) {
+      const text = row[field];
+      if (field === "summary" && text === undefined) continue;
+      if (typeof text !== "string" || text.length > max || controls.test(text) || (field !== "summary" && !text.trim())) invalid(`has an invalid ${field}`);
+      if (["source", "event", "episode"].includes(field) && /[\r\n\t\u2028\u2029]/.test(text)) invalid(`has an invalid ${field}`);
+    }
+    if (/^(?:dashboard|connector-suggestion)(?:\s*:|$)/i.test(row.source.trim())) invalid("uses a reserved source");
+    if (typeof row.attribution !== "string" || !Object.hasOwn(IDEA_ORIGIN, row.attribution)) invalid("has an invalid attribution");
+    if (!Number.isSafeInteger(row.at) || row.at < 0 || row.at > 8_640_000_000_000_000) invalid("has an invalid date");
+  }
+  return rows;
+}

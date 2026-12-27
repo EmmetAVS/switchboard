@@ -30,6 +30,7 @@ import { graphAt, graphHistory } from "../core/graph";
 import { ownerReadNote } from "../core/notes";
 import { listExportFiles, listExports, readState as readExportState, requestExport } from "../core/export";
 import { DOC_MAX_BYTES, DocsBucket, deleteDoc, listDocs, setDocLevel, storeDoc } from "../core/docs";
+import { registerIdeaRoutes } from "./ideas";
 
 export interface OwnerDeps { db: Sql; env: OAuthEnv & { UPSTREAM_REPO?: string; RESEND_API_KEY?: string; OWNER_EMAIL?: string }; publicUrl: string; mail: MailDeps | null; fire: FireFn; clock?: () => number; version: string; docs?: DocsBucket | null }
 
@@ -43,6 +44,7 @@ interface Route { m: string; re: RegExp; h: Handler; auth: "none" | "session" | 
 const routes: Route[] = [];
 const on = (m: string, path: string, h: Handler, opts: { auth?: Route["auth"]; stepup?: boolean; raw?: boolean } = {}) =>
   routes.push({ m, re: new RegExp(`^/api/owner${path.replace(/:[a-z]+/g, "([^/]+)")}$`), h, auth: opts.auth ?? "session", stepup: opts.stepup, raw: opts.raw });
+export type OwnerRouteRegistrar = typeof on;
 
 const lvl = (v: unknown): Level => {
   const n = typeof v === "string" ? ({ limited: 1, trusted: 2, core: 3 } as Record<string, number>)[v] : Number(v);
@@ -538,6 +540,8 @@ on("POST", "/docs", async ({ deps, req }) => {
 }, { raw: true });
 on("POST", "/docs/:slug/level", async ({ deps, params, body }) => setDocLevel({ db: deps.db, bucket: deps.docs, clock: deps.clock }, params[0], lvl(body.level)), { stepup: true });
 on("POST", "/docs/:slug/delete", async ({ deps, params }) => deleteDoc({ db: deps.db, bucket: deps.docs, clock: deps.clock }, params[0]), { stepup: true });
+
+registerIdeaRoutes(on);
 
 // ---------- updates (D-01): the public releases API, no token ----------
 on("GET", "/update", async ({ deps }) => {

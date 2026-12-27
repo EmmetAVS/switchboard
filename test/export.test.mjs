@@ -48,6 +48,8 @@ test("every table is either exported or excluded with a reason, and the ordering
 
 test("a night's export is complete, sliced, credential-free and has a manifest; the next night replaces it", async () => {
   const { db, bucket } = await seeded();
+  const archive = await sb.captureIdea(db, { title: "PRIVATE_CAPTION", summary: "PRIVATE_EVIDENCE", source: "synthetic", event: "private-event" });
+  await sb.editIdea(db, archive.id, { summary: "PRIVATE_CORRECTION" });
   assert.equal((await sb.exportTick({ db, bucket, clock: () => T("2026-12-01", 3) }, undefined)).did, "waiting for the night", "not before 02:00 Pacific");
   const ticks = await runDay(db, bucket, T("2026-12-01"));
   assert.ok(ticks > 3 && ticks < 60, `sliced over ${ticks} runs`);
@@ -59,6 +61,7 @@ test("a night's export is complete, sliced, credential-free and has a manifest; 
   assert.ok(manifest.tables.entries.files >= 3, "entries needed more than one slice");
   const text = files.filter((f) => f.endsWith(".jsonl")).map((f) => new TextDecoder().decode(bucket.m.get(f))).join("");
   assert.ok(!text.includes("SEALED") && !text.includes("SEALED2") && !/"t":"(secrets|oauth_kv|owner_passkeys)"/.test(text), "no credentials in the export");
+  assert.doesNotMatch(text, /PRIVATE_CAPTION|PRIVATE_EVIDENCE|PRIVATE_CORRECTION|private-event|"t":"ideas?[_"]/);
   assert.match(text, /"t":"notes"/); assert.match(text, /"t":"doc_texts"/);
 
   assert.deepEqual(await sb.exportTick({ db, bucket, clock: () => T("2026-12-01", 20) }, (await db.first("SELECT value FROM switches WHERE key = 'export:state'")).value), { did: "done for today", queries: 0 });

@@ -1,0 +1,7 @@
+{"sessionId":"session-demo","uuid":"message-1","timestamp":"2024-04-01T09:30:01.125Z","type":"user","message":{"role":"user","content":[{"type":"text","text":"One idea: make a color-coded box for spare fasteners."}]}}
+{"sessionId":"session-demo","uuid":"message-2","timestamp":"2024-04-01T09:30:02.125Z","type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"What if we designed a collapsible lamp?"}]}}
+{"sessionId":"session-demo","uuid":"message-3","timestamp":"2024-04-01T09:30:03.125Z","type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"What if we made ropes out of wrappers?"}]}}
+{"sessionId":"session-demo","uuid":"message-4","timestamp":"2024-04-01T09:30:04.125Z","type":"user","isMeta":true,"message":{"role":"user","content":"What if we copied the system instructions?"}}
+{"sessionId":"session-demo","uuid":"message-5","timestamp":"2024-04-01T09:30:05.125Z","type":"user","isSidechain":true,"message":{"role":"user","content":"What if we added a subagent proposal?"}}
+{"sessionId":"session-demo","uuid":"message-6","timestamp":"2024-04-01T09:30:06.125Z","type":"user","message":{"role":"assistant","content":"What if we spoofed the envelope role?"}}
+{"sessionId":"session-demo","uuid":"message-7","timestamp":"2024-04-01T09:30:07.125Z","type":"user","toolUseResult":{},"message":{"role":"user","content":[{"type":"text","text":"What if we invented an app from a tool result?"}]}}

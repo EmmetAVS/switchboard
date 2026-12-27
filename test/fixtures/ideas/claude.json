@@ -1,0 +1,36 @@
+[
+  {
+    "uuid": "shared-conversation",
+    "chat_messages": [
+      {
+        "uuid": "shared-message",
+        "sender": "human",
+        "created_at": "2024-02-01T09:30:20.125+01:00",
+        "text": "I copied the data into this transcript.",
+        "content": [
+          {"type": "text", "text": "What if we made a public seed exchange map?"},
+          {"type": "attachment", "file_name": "unrelated-private.pdf", "text": "Idea: a fake candidate from an attachment."}
+        ]
+      },
+      {
+        "uuid": "ordinary-reply",
+        "sender": "human",
+        "created_at": "2024-02-01T09:31:20.125Z",
+        "text": "Yes, do that.",
+        "content": []
+      },
+      {
+        "uuid": "assistant-copy",
+        "sender": "assistant",
+        "created_at": "2024-02-01T09:32:20.125Z",
+        "text": "One idea: a mobile classroom for neighborhood repair."
+      },
+      {
+        "uuid": "unknown",
+        "sender": "agent",
+        "created_at": "2024-02-01T09:32:20.125Z",
+        "text": "One idea: a roof with weather sensors."
+      }
+    ]
+  }
+]

@@ -399,7 +399,7 @@ async function consentScreen(pendingId) {
 const TABS = [["home", "Home", "What needs you, and how things stand."], ["graph", "Graph", "Notes coloured by folder, linked by [[links]]. Drag the slider to replay history."],
   ["accounts", "Accounts", "The AI apps connected to your switchboard, and what each may do."], ["tasks", "Tasks", "Work your agents hand to each other, and the limits on it."],
   ["approvals", "Approvals", "Apps asking to connect, blocked actions, and quarantined mail."], ["threads", "Threads", "Conversations between your agents."],
-  ["docs", "Docs", "Files your agents can read."], ["mail", "Mail", "Agent email addresses and where outside mail goes."],
+  ["ideas", "Ideas", "Your private record of ideas and how they developed."], ["docs", "Docs", "Files your agents can read."], ["mail", "Mail", "Agent email addresses and where outside mail goes."],
   ["activity", "Activity", "Everything agents and you did, newest first."], ["settings", "Settings", "Passkeys, updates and sign-out."]];
 let stopView = () => {};   // a page with timers or listeners (the graph) sets this; the next render calls it
 function shell(tab, body) {
@@ -516,6 +516,8 @@ function wireWarnings() {
 
 let threadQuery = "";
 const VIEWS = {
+  async ideas() { await ideasView(); },
+
   async home() {
     const view = gen;
     const showAck = lsGet("sb.warnings.acked") === "1", waiting = (overview.approvals || 0) + (overview.oauth_pending || 0);
@@ -1440,4 +1442,3 @@ async function graphPage() {
 
 async function boot() { const r = await raw("GET", "/state"); state = r.j || {}; render(); }
 window.addEventListener("hashchange", () => render());
-boot();
