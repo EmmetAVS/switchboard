@@ -3,12 +3,13 @@ import { auditStmt } from "../core/audit";
 import { publicIds } from "../core/agent-ids";
 import {
   acceptIdeaSuggestion, dismissIdeaSuggestion, getIdeaAccess, ideaArchiveEnabled, listIdeaShares, listIdeaSuggestions,
-  setIdeaAccessEnabled, setIdeaGrantAccess, shareIdea, unshareIdea,
+  setAutonomousIdeaAccess, setIdeaAccessEnabled, setIdeaGrantAccess, shareIdea, unshareIdea,
 } from "../core/idea-access";
 import {
   captureIdea, deleteIdea, editIdea, getIdea, mergeIdeas, searchIdeas, splitIdea,
   type IdeaCapture, type IdeaPatch,
 } from "../core/ideas";
+import { listAutonomousIdeas } from "../core/ideas-autonomous";
 import { captureInput, IDEA_ATTRIBUTIONS, IDEA_INTENTS, IDEA_STATUSES } from "../core/ideas-input";
 import { now, randomId, UserError } from "../core/ids";
 import type { OwnerDeps, OwnerRouteRegistrar } from "./api";
@@ -136,6 +137,18 @@ export function registerIdeaRoutes(on: OwnerRouteRegistrar) {
     if ((capture || search) && !steppedUp) throw new UserError("confirm with your passkey to grant Ideas access", "needs_stepup");
     await setIdeaGrantAccess(db, gid, { capture, search }, clock);
     return { capture, search };
+  });
+
+  post("access/autonomous", async (value, { db, clock }, steppedUp) => {
+    const b = record(value, ["gid", "capture", "history"]);
+    const gid = id(b.gid, "connector credential"), capture = bool(b.capture, "capture"), history = bool(b.history, "history");
+    await setAutonomousIdeaAccess(db, gid, { capture, history }, steppedUp, clock);
+    return { capture, history };
+  });
+  post("automatic/list", async (value, { db }) => {
+    const p = page(record(value, ["limit", "offset"]));
+    const { rows: items, next } = paged(await listAutonomousIdeas(db, { ...p, limit: p.limit + 1 }), p);
+    return { items, next };
   });
 
   post("search", async (value, { db, clock }) => {

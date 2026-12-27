@@ -24,8 +24,10 @@ import m0019 from "../../migrations/0019_thread_search_order.sql";
 import m0020 from "../../migrations/0020_setup_root_check.sql";
 import m0021 from "../../migrations/0021_ideas.sql";
 import m0022 from "../../migrations/0022_idea_access.sql";
+import m0023 from "../../migrations/0023_idea_observations.sql";
+import m0024 from "../../migrations/0024_idea_autonomous_access.sql";
 
-export const MIGRATIONS: { version: number; sql: string }[] = [{ version: 1, sql: m0001 }, { version: 2, sql: m0002 }, { version: 3, sql: m0003 }, { version: 4, sql: m0004 }, { version: 5, sql: m0005 }, { version: 6, sql: m0006 }, { version: 7, sql: m0007 }, { version: 8, sql: m0008 }, { version: 9, sql: m0009 }, { version: 10, sql: m0010 }, { version: 11, sql: m0011 }, { version: 12, sql: m0012 }, { version: 13, sql: m0013 }, { version: 14, sql: m0014 }, { version: 15, sql: m0015 }, { version: 16, sql: m0016 }, { version: 17, sql: m0017 }, { version: 18, sql: m0018 }, { version: 19, sql: m0019 }, { version: 20, sql: m0020 }, { version: 21, sql: m0021 }, { version: 22, sql: m0022 }];
+export const MIGRATIONS: { version: number; sql: string }[] = [{ version: 1, sql: m0001 }, { version: 2, sql: m0002 }, { version: 3, sql: m0003 }, { version: 4, sql: m0004 }, { version: 5, sql: m0005 }, { version: 6, sql: m0006 }, { version: 7, sql: m0007 }, { version: 8, sql: m0008 }, { version: 9, sql: m0009 }, { version: 10, sql: m0010 }, { version: 11, sql: m0011 }, { version: 12, sql: m0012 }, { version: 13, sql: m0013 }, { version: 14, sql: m0014 }, { version: 15, sql: m0015 }, { version: 16, sql: m0016 }, { version: 17, sql: m0017 }, { version: 18, sql: m0018 }, { version: 19, sql: m0019 }, { version: 20, sql: m0020 }, { version: 21, sql: m0021 }, { version: 22, sql: m0022 }, { version: 23, sql: m0023 }, { version: 24, sql: m0024 }];
 export const LATEST = MIGRATIONS[MIGRATIONS.length - 1].version;
 
 let schemaCurrent = false;

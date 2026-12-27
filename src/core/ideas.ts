@@ -1,23 +1,14 @@
 import type { Sql, Stmt } from "../storage/sql";
 import { randomId, UserError } from "./ids";
+import type { AutonomousIdeaProvenance } from "./ideas-autonomous";
+import { digestIdeaParts as digest, ideaFingerprint as fingerprintOf, identityForCapture, newIdeaEvent as newEvent } from "./idea-identity";
 import { archiveRef, captureInput, patchInput, type IdeaAttribution, type IdeaCapture, type IdeaPatch, type IdeaStatus } from "./ideas-input";
 import { ideaSearchText, ideaSummary, ideaSummaryColumns, type IdeaSummaryRow } from "./ideas-search";
 
 export { searchIdeas } from "./ideas-search";
 export type { IdeaAttribution, IdeaCapture, IdeaIntent, IdeaPatch, IdeaSearch, IdeaStatus } from "./ideas-input";
 
-const encoder = new TextEncoder();
-async function digest(parts: string[]) {
-  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(JSON.stringify(parts))));
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-const normalizeIdentity = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
-const fingerprintOf = (title: string, summary: string) => digest([normalizeIdentity(title), normalizeIdentity(summary)]);
 const missing = () => new UserError("Idea not found", "not_found");
-const identityForCapture = `(SELECT MIN(idea_id) FROM idea_identities WHERE fingerprint = ? HAVING COUNT(*) = 1)`;
-const newEvent = `NOT EXISTS (SELECT 1 FROM idea_evidence WHERE event_hash = ?)
-  AND NOT EXISTS (SELECT 1 FROM idea_tombstones WHERE event_hash = ?)`;
 
 interface CaptureOptions { suggestionId?: string; requireEnabled?: boolean }
 
@@ -96,11 +87,22 @@ export interface IdeaEvidence {
   source: string | null;
   event: string | null;
   episode: string | null;
-  at: number;
+  at: number | null;
   attribution: IdeaAttribution;
   constraint: string | null;
   revisit: string | null;
   captured_at: number;
+  autonomous: AutonomousIdeaProvenance | null;
+}
+
+interface IdeaEvidenceRow extends Omit<IdeaEvidence, "anchor" | "autonomous"> {
+  anchor: number;
+  gid: AutonomousIdeaProvenance["gid"] | null;
+  agent_id: AutonomousIdeaProvenance["agent_id"] | null;
+  effective_trust: AutonomousIdeaProvenance["effective_trust"] | null;
+  mode: AutonomousIdeaProvenance["mode"] | null;
+  batch_id: AutonomousIdeaProvenance["batch_id"] | null;
+  conversation_id: AutonomousIdeaProvenance["conversation_id"];
 }
 
 interface IdeaEditRow {
@@ -122,8 +124,11 @@ export async function getIdea(db: Sql, id: string) {
     { sql: `SELECT ${ideaSummaryColumns} FROM ideas i WHERE i.id = ?`, params: [id] },
     {
       sql: `SELECT e.id, e.id = i.anchor_evidence_id AS anchor, e.original_idea_id, e.title, e.summary,
-          e.source, e.event, e.episode, e.at, e.attribution, e.constraint_text AS "constraint", e.revisit, e.captured_at
-        FROM idea_evidence e JOIN ideas i ON i.id = e.idea_id WHERE e.idea_id = ? ORDER BY e.at, e.id`,
+          e.source, e.event, e.episode, CASE WHEN IFNULL(ax.timestamp_known, 1) = 1 THEN e.at END AS at, e.attribution,
+          e.constraint_text AS "constraint", e.revisit, e.captured_at, ax.gid, ax.agent_id, ax.effective_trust, ax.mode,
+          ax.batch_id, ax.conversation_id
+        FROM idea_evidence e JOIN ideas i ON i.id = e.idea_id LEFT JOIN idea_autonomous_evidence ax ON ax.evidence_id = e.id
+        WHERE e.idea_id = ? ORDER BY e.at, e.id`,
       params: [id],
     },
     {
@@ -134,8 +139,13 @@ export async function getIdea(db: Sql, id: string) {
   ]);
   return row ? {
     ...ideaSummary(row as unknown as IdeaSummaryRow),
-    evidence: (evidence as unknown as (Omit<IdeaEvidence, "anchor"> & { anchor: number })[])
-      .map(({ anchor, ...entry }) => ({ ...entry, anchor: anchor === 1 })),
+    evidence: (evidence as unknown as IdeaEvidenceRow[])
+      .map(({ anchor, gid, agent_id, effective_trust, mode, batch_id, conversation_id, ...entry }) => ({
+        ...entry, anchor: anchor === 1,
+        autonomous: gid !== null && agent_id !== null && effective_trust !== null && mode !== null && batch_id !== null
+          ? { gid, agent_id, effective_trust, mode, batch_id, conversation_id }
+          : null,
+      })),
     edits: (edits as unknown as IdeaEditRow[]).map(({ suppressed, ...edit }) => ({ ...edit, suppressed: suppressed === 1 })),
   } : null;
 }
@@ -193,7 +203,12 @@ export async function editIdea(db: Sql, id: string, input: IdeaPatch, clock = Da
 
 export async function deleteIdea(db: Sql, id: string, _clock = Date.now) {
   id = archiveRef(id, "idea id");
-  const [, deleted] = await db.batch([
+  const [, , deleted] = await db.batch([
+    {
+      sql: `INSERT INTO idea_autonomous_tombstones (fingerprint) SELECT fingerprint FROM idea_identities WHERE idea_id = ?
+        ON CONFLICT(fingerprint) DO NOTHING`,
+      params: [id],
+    },
     {
       sql: `INSERT INTO idea_tombstones (event_hash) SELECT event_hash FROM idea_evidence WHERE idea_id = ? AND event_hash IS NOT NULL
         ON CONFLICT(event_hash) DO NOTHING`,

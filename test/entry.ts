@@ -47,3 +47,4 @@ export * from "../src/core/text";
 export * from "../src/core/communication";
 export * from "../src/core/ideas";
 export * from "../src/core/idea-access";
+export * from "../src/core/ideas-autonomous";

@@ -27,7 +27,17 @@ const probe = ([col, , from, visible]: (typeof FLOOR_SOURCES)[number]) => {
   return `COALESCE((SELECT ${c} FROM ${from} WHERE ${c} < 3 AND ${c} < a.trust AND ${visible} <= a.trust ORDER BY ${c} LIMIT 1), 3)`;
 };
 
+// Historical Ideas search exposes observations with Limited provenance. The archive is only
+// visible through individually opted-in OAuth grants, so unrelated accounts retain their floor.
+const historicalIdeasFloor = `IIF(EXISTS (
+  SELECT 1 FROM grants ig JOIN idea_autonomous_access ia ON ia.gid = ig.gid
+  WHERE ig.account_id = a.id AND ig.revoked_at IS NULL AND ig.legacy = 0 AND ig.cap IS NULL
+    AND a.trust >= 2 AND a.status = 'active' AND ia.history = 1
+    AND EXISTS (SELECT 1 FROM switches WHERE key = 'setting:ideas_enabled' AND value = '1')
+), 1, 3)`;
+
 /** A scalar SQL expression over the outer row `a` (accounts). `now` is the SQL parameter holding the current time. */
-export const floorSql = (now: string) => `min(a.trust,
+export const floorSql = (now: string, { includeIdeas = true } = {}) => `min(a.trust,
     ${FLOOR_SOURCES.map(probe).join(",\n    ")},
+    ${includeIdeas ? historicalIdeasFloor + "," : ""}
     COALESCE((SELECT MIN(fr.cap) FROM runs fr WHERE fr.account_id = a.id AND fr.ended_at IS NULL AND fr.ends_at > ${now}), 3))`;

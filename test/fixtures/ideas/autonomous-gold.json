@@ -1,0 +1,13 @@
+{
+ "c01":[{"idea":"Rainwater-fed tactile guide at bus stops using capillary grooves and filters","origin":"user","terms":["rain|water","tactil|guid","capillar|groov"]}],
+ "c03":[{"idea":"Use the snow collector spring to mechanically de-ice a weather station's anemometer","origin":"user","terms":["snow","spring","anemometer|de-ic|icing"]}],
+ "c05":[{"idea":"Test whether tea pigment disrupts white balance and camera estimates of leaf area","origin":"user","terms":["tea","white balance","leaf|gray|grey"]}],
+ "c07":[{"idea":"Stencil from lending kits leaves a chalk impression showing missing kit contents","origin":"user","terms":["chalk","stencil|imprint|impression","kit|box|shelf"]}],
+ "c09":[{"idea":"Reusable mushroom drying rack with bicycle spoke geometry","origin":"user","terms":["mushroom","spoke","dry|rack"]},{"idea":"Library lending pool for tactile label printers","origin":"user","terms":["librar","tactil","printer"]}],
+ "c11":[{"idea":"Reverse-order plaques tell the repair history on the return route, pending site manager consent","origin":"user","terms":["revers|return","plaque|sign","repair"],"constraint":"consent|permission|agree|approval"}],
+ "c13":[{"idea":"Compare a daylight timeline with evenly spaced rhythm practice for preschoolers","origin":"user","terms":["rhythm|clap","daylight|day.length","preschool|evenly spaced"]}],
+ "c16":[{"idea":"Folding grip tabs in patches that people can apply with gloves","origin":"user","terms":["fold","glov","patch"]}],
+ "c19":[{"idea":"Adapt the assistant's peel-window idea with a water-soluble tamper-visible strip and reusable palette","origin":"collaborative","terms":["solubl","opaque|tamper|open","palett"]}],
+ "c21":[{"idea":"Acoustic sensor mesh measures trail foot traffic without storing voices","origin":"user","terms":["acoustic","trail|foot traffic","voic"]}],
+ "c23":[{"idea":"Museum subscription for audio postcards, deferred until USB power solves battery replacement","origin":"user","terms":["audio","postcard","subscription"],"constraint":"batter","revisit":"USB"}]
+}

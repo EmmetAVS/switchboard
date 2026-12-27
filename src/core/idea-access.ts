@@ -4,9 +4,12 @@ import { floorSql } from "./floor";
 import { now, randomId, UserError } from "./ids";
 import { captureIdea } from "./ideas";
 import { archiveRef, checkFields, ideaText } from "./ideas-input";
+import { ideaSearchText } from "./ideas-search";
+import type { Level } from "../policy/levels";
 
 export const IDEA_ENABLED_SQL = "EXISTS (SELECT 1 FROM switches WHERE key = 'setting:ideas_enabled' AND value = '1')";
-const FULL_CORE = "g.revoked_at IS NULL AND g.legacy = 0 AND g.cap IS NULL AND a.trust = 3 AND a.status = 'active' AND ag.status = 'active'";
+const FULL_TRUSTED = "g.revoked_at IS NULL AND g.legacy = 0 AND g.cap IS NULL AND a.trust >= 2 AND a.status = 'active' AND ag.status = 'active'";
+const FULL_CORE = `${FULL_TRUSTED} AND a.trust = 3`;
 const LIVE_IDEA = "i.suppressed = 0 AND i.status NOT IN ('abandoned', 'rejected')";
 
 export interface IdeaConnector {
@@ -14,47 +17,84 @@ export interface IdeaConnector {
   accountId: string;
   agentId: string;
   sessionId: string | null;
+  contextTaint?: Level;
 }
 
 interface IdeaAccess { capture: boolean; search: boolean }
-type AccessRow = { capture: number; search: number };
+interface AutonomousAccess { capture: boolean; history: boolean }
+interface ToolAccess extends IdeaAccess { autonomous: boolean; history: boolean }
+type AccessRow = Record<keyof ToolAccess, number>;
+export type IdeaAction = keyof ToolAccess;
 
-// An unbound session is not proof that a shared provider credential is outside a wake or a task.
-// Check raw bindings as well: expired or ended work must not make a previously bound session direct.
-const GATE = `WITH request(gid, account_id, agent_id, sid, at) AS (VALUES (?, ?, ?, ?, ?)),
-  eligible AS (
-    SELECT g.gid, acl.search, CASE WHEN acl.capture = 1 AND COALESCE(a.stamp_max, 3) = 3
-      AND (req.sid IS NOT NULL OR ${floorSql("req.at")} = 3)
-      THEN 1 ELSE 0 END AS capture
+// A session with a raw work binding stays ineligible. Stateless clients may omit the
+// session, so open work also blocks the account as a whole. The live check runs inside
+// each mutation and search batch, including revocation, session taint and stamp limits.
+const GATE = `WITH request(gid, account_id, agent_id, sid, at, context_taint) AS (VALUES (?, ?, ?, ?, ?, ?)),
+  available AS (
+    SELECT g.gid, a.trust, COALESCE(a.stamp_max, 3) AS stamp_max,
+      MIN(COALESCE(s.taint, 3), req.context_taint) AS taint,
+      CASE WHEN req.sid IS NULL THEN ${floorSql("req.at")} ELSE 3 END AS floor,
+      acl.capture AS suggestion_granted, acl.search AS cards_granted,
+      autonomous.capture AS autonomous_granted, autonomous.history AS history_granted
     FROM request req
     JOIN grants g ON g.gid = req.gid AND g.account_id = req.account_id
-    JOIN idea_grant_access acl ON acl.gid = g.gid
     JOIN accounts a ON a.id = g.account_id
     JOIN agents ag ON ag.id = req.agent_id AND ag.account_id = a.id AND ag.name = 'main'
+    LEFT JOIN idea_grant_access acl ON acl.gid = g.gid
+    LEFT JOIN idea_autonomous_access autonomous ON autonomous.gid = g.gid
     LEFT JOIN mcp_sessions s ON s.id = req.sid AND s.gid = g.gid AND s.account_id = a.id
-    WHERE ${IDEA_ENABLED_SQL} AND ${FULL_CORE}
-      AND (req.sid IS NULL OR (s.id IS NOT NULL AND s.run_id IS NULL AND s.task_id IS NULL AND s.taint = 3))
+    WHERE ${IDEA_ENABLED_SQL} AND ${FULL_TRUSTED}
+      AND (acl.gid IS NOT NULL OR autonomous.gid IS NOT NULL)
+      AND (req.sid IS NULL OR (s.id IS NOT NULL AND s.run_id IS NULL AND s.task_id IS NULL))
       AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.account_id = a.id AND r.ended_at IS NULL AND r.ends_at > req.at)
       AND NOT EXISTS (
         SELECT 1 FROM agents worker JOIN tasks t ON t.claimed_by = worker.id
         WHERE worker.account_id = a.id AND t.status = 'claimed' AND t.lease_until > req.at
       )
+  ), connector_access AS (
+    SELECT available.gid,
+      available.trust = 3 AND taint = 3 AND suggestion_granted = 1 AND floor = 3 AND available.stamp_max = 3 AS capture,
+      available.trust = 3 AND taint = 3 AND cards_granted = 1 AS search,
+      autonomous_granted = 1 AS autonomous,
+      CASE WHEN history_granted = 1 AND taint >= available.trust
+        AND (req.sid IS NOT NULL OR ${floorSql("req.at", { includeIdeas: false })} = available.trust)
+        THEN 1 ELSE 0 END AS history,
+      MIN(available.trust, available.stamp_max, taint, floor) AS effective_trust
+    FROM available JOIN request req ON req.gid = available.gid
+    JOIN accounts a ON a.id = req.account_id
   )`;
-const gateParams = (caller: IdeaConnector, at: number) => [caller.gid, caller.accountId, caller.agentId, caller.sessionId, at];
+const gateParams = (caller: IdeaConnector, at: number) => [
+  caller.gid, caller.accountId, caller.agentId, caller.sessionId, at, caller.contextTaint ?? 3,
+];
 const ideaDenied = () => new UserError("Idea tool unavailable for this connection", "denied");
 
-function allowAudit(caller: IdeaConnector, at: number, action: "capture" | "search"): Stmt {
+export function autonomousCaptureGate(caller: IdeaConnector, at: number): Stmt {
   return {
-    sql: `${GATE} INSERT INTO audit (at, actor, account_id, action, effective_trust, decision)
-      SELECT req.at, req.agent_id, req.account_id, ?, 3, 'allow'
-      FROM eligible e JOIN request req ON req.gid = e.gid WHERE e.${action} = 1`,
-    params: [...gateParams(caller, at), action === "capture" ? "idea_capture" : "idea_search"],
+    sql: `${GATE}, eligible AS (
+      SELECT gid, effective_trust FROM connector_access WHERE autonomous = 1
+    )`,
+    params: gateParams(caller, at),
   };
 }
 
-export async function ideaToolAccess(db: Sql, caller: IdeaConnector, at: number): Promise<IdeaAccess> {
-  const [[row]] = await db.batch([{ sql: `${GATE} SELECT capture, search FROM eligible`, params: gateParams(caller, at) }]);
-  return { capture: row?.capture === 1, search: row?.search === 1 };
+function allowAudit(caller: IdeaConnector, at: number, action: "capture" | "search" | "history"): Stmt {
+  const name = action === "capture" ? "idea_capture" : action === "search" ? "idea_search" : "idea_archive_search";
+  return {
+    sql: `${GATE} INSERT INTO audit (at, actor, account_id, action, effective_trust, decision)
+      SELECT req.at, req.agent_id, req.account_id, ?, ?, 'allow'
+      FROM connector_access e JOIN request req ON req.gid = e.gid WHERE e.${action} = 1`,
+    params: [...gateParams(caller, at), name, action === "history" ? 1 : 3],
+  };
+}
+
+export async function ideaToolAccess(db: Sql, caller: IdeaConnector, at: number): Promise<ToolAccess> {
+  const [[row]] = await db.batch([{ sql: `${GATE} SELECT capture, search, autonomous, history FROM connector_access`, params: gateParams(caller, at) }]);
+  return {
+    capture: row?.capture === 1,
+    search: row?.search === 1,
+    autonomous: row?.autonomous === 1,
+    history: row?.history === 1,
+  };
 }
 
 function boundedText(value: unknown, limit: number, required: boolean): string {
@@ -87,10 +127,10 @@ export async function submitIdeaSuggestion(db: Sql, caller: IdeaConnector, args:
   const id = randomId(18);
   const params = gateParams(caller, at);
   const [access] = await db.batch([
-    { sql: `${GATE} SELECT capture FROM eligible WHERE capture = 1`, params },
+    { sql: `${GATE} SELECT capture FROM connector_access WHERE capture = 1`, params },
     { sql: `${GATE}
       INSERT INTO idea_suggestions (id, gid, agent_id, title, summary, created_at)
-      SELECT ?, e.gid, req.agent_id, ?, ?, req.at FROM eligible e JOIN request req ON req.gid = e.gid
+      SELECT ?, e.gid, req.agent_id, ?, ?, req.at FROM connector_access e JOIN request req ON req.gid = e.gid
       WHERE e.capture = 1
         AND NOT EXISTS (SELECT 1 FROM idea_suggestion_retries r WHERE r.gid = e.gid AND r.digest = ?)
         AND (SELECT COUNT(*) FROM idea_suggestion_retries r WHERE r.gid = e.gid AND r.created_at > req.at - ?) < ?
@@ -116,7 +156,7 @@ export async function searchIdeaCards(db: Sql, caller: IdeaConnector, args: unkn
   // The left join produces an empty match for an eligible caller with zero results. Absence means access disappeared.
   const [rows] = await db.batch([
     { sql: `${GATE}
-      SELECT c.title, c.summary FROM eligible e
+      SELECT c.title, c.summary FROM connector_access e
       LEFT JOIN (idea_share_cards c JOIN ideas i ON i.id = c.idea_id AND ${LIVE_IDEA})
         ON c.gid = e.gid AND instr(c.search_text, ?) > 0
       WHERE e.search = 1
@@ -128,13 +168,44 @@ export async function searchIdeaCards(db: Sql, caller: IdeaConnector, args: unkn
   return { cards: rows.filter((row) => row.title !== null) };
 }
 
-interface GrantRow extends AccessRow {
+export async function searchIdeaHistory(db: Sql, caller: IdeaConnector, args: unknown, at: number) {
+  const { query } = inputFields(args, ["query"]);
+  const words = searchWords(boundedText(query, 96, true));
+  const phrase = ideaSearchText(words.join(" "));
+  if (!phrase.trim() || !words.some((word) => (/[^\x00-\x7f]/u.test(word) ? [...word].length >= 2 : word.length >= 3) && !GENERIC_WORDS.has(word))) {
+    throw new UserError("Use a specific idea history phrase");
+  }
+  const gate = gateParams(caller, at);
+  const [rows] = await db.batch([
+    { sql: `${GATE}
+      SELECT substr(i.title, 1, 160) AS title, substr(i.summary, 1, 400) AS summary
+      FROM connector_access e
+      LEFT JOIN ideas i ON ${LIVE_IDEA} AND instr(i.search_text, ?) > 0
+      WHERE e.history = 1
+      ORDER BY i.created_at DESC, i.id LIMIT 5`,
+      params: [...gate, phrase] },
+    allowAudit(caller, at, "history"),
+    { sql: `${GATE} UPDATE mcp_sessions SET taint = MIN(taint, 1)
+      WHERE id = (SELECT sid FROM request) AND EXISTS (SELECT 1 FROM connector_access WHERE history = 1)
+        AND EXISTS (SELECT 1 FROM ideas i WHERE ${LIVE_IDEA} AND instr(i.search_text, ?) > 0)`,
+      params: [...gate, phrase] },
+  ]);
+  if (!rows.length) throw ideaDenied();
+  return { provenance: "limited", unverified: true, ideas: rows.filter((row) => row.title !== null) };
+}
+
+interface GrantRow {
   gid: string;
   account_id: string;
   account_name: string;
   agent_id: string;
   client_name: string | null;
   created_at: number;
+  trust: Level;
+  capture: number;
+  search: number;
+  autonomous_capture: number;
+  history_search: number;
 }
 
 export async function ideaArchiveEnabled(db: Sql) {
@@ -145,14 +216,26 @@ export async function getIdeaAccess(db: Sql) {
   const [setting, rows] = await db.batch([
     { sql: `SELECT ${IDEA_ENABLED_SQL} AS enabled` },
     { sql: `SELECT g.gid, g.account_id, COALESCE(a.display_name, a.label) AS account_name,
-      COALESCE(ag.canonical_id, ag.id) AS agent_id, g.client_name, g.created_at,
-      COALESCE(acl.capture, 0) AS capture, COALESCE(acl.search, 0) AS search
+      COALESCE(ag.canonical_id, ag.id) AS agent_id, g.client_name, g.created_at, a.trust,
+      COALESCE(acl.capture, 0) AS capture, COALESCE(acl.search, 0) AS search,
+      COALESCE(autonomous.capture, 0) AS autonomous_capture, COALESCE(autonomous.history, 0) AS history_search
       FROM grants g JOIN accounts a ON a.id = g.account_id
       JOIN agents ag ON ag.account_id = a.id AND ag.name = 'main'
       LEFT JOIN idea_grant_access acl ON acl.gid = g.gid
-      WHERE ${FULL_CORE} ORDER BY a.label, g.created_at DESC, g.gid` },
+      LEFT JOIN idea_autonomous_access autonomous ON autonomous.gid = g.gid
+      WHERE ${FULL_TRUSTED} ORDER BY a.label, g.created_at DESC, g.gid` },
   ]);
-  return { enabled: setting[0]?.enabled === 1, grants: (rows as unknown as GrantRow[]).map((row) => ({ ...row, capture: row.capture === 1, search: row.search === 1 })) };
+  return {
+    enabled: setting[0]?.enabled === 1,
+    grants: (rows as unknown as GrantRow[]).map((row) => ({
+      ...row,
+      can_review: row.trust === 3,
+      capture: row.capture === 1,
+      search: row.search === 1,
+      autonomous_capture: row.autonomous_capture === 1,
+      history_search: row.history_search === 1,
+    })),
+  };
 }
 
 export async function setIdeaAccessEnabled(db: Sql, enabled: boolean, clock = now) {
@@ -168,6 +251,7 @@ export async function setIdeaAccessEnabled(db: Sql, enabled: boolean, clock = no
     await db.batch([
       { sql: "DELETE FROM switches WHERE key = 'setting:ideas_enabled'" },
       { sql: "DELETE FROM idea_grant_access" },
+      { sql: "DELETE FROM idea_autonomous_access" },
       audit,
     ]);
   }
@@ -201,6 +285,38 @@ export async function setIdeaGrantAccess(db: Sql, grantId: string, access: IdeaA
     ownerAuditWhenChanged("idea_grant_access", at, JSON.stringify(detail)),
   ]);
   if (!rows.length) throw new UserError("Choose an eligible connector with idea access enabled", "forbidden");
+}
+
+export async function setAutonomousIdeaAccess(db: Sql, grantId: string, access: AutonomousAccess, steppedUp: boolean, clock = now) {
+  const gid = pointer(grantId);
+  if (typeof access?.capture !== "boolean" || typeof access?.history !== "boolean") {
+    throw new UserError("Choose autonomous capture and historical search access");
+  }
+  const at = clock();
+  const detail = JSON.stringify(access);
+  if (!access.capture && !access.history) {
+    await db.batch([
+      { sql: "DELETE FROM idea_autonomous_access WHERE gid = ?", params: [gid] },
+      ownerAuditWhenChanged("idea_autonomous_access", at, detail),
+    ]);
+    return;
+  }
+  const [rows] = await db.batch([
+    { sql: `INSERT INTO idea_autonomous_access (gid, capture, history)
+      SELECT g.gid, ?, ? FROM grants g
+      JOIN accounts a ON a.id = g.account_id
+      JOIN agents ag ON ag.account_id = a.id AND ag.name = 'main'
+      LEFT JOIN idea_autonomous_access old ON old.gid = g.gid
+      WHERE g.gid = ? AND ${FULL_TRUSTED} AND ${IDEA_ENABLED_SQL}
+        AND (? = 1 OR (old.capture >= ? AND old.history >= ?))
+      ON CONFLICT(gid) DO UPDATE SET capture = excluded.capture, history = excluded.history
+      RETURNING gid`,
+      params: [Number(access.capture), Number(access.history), gid, Number(steppedUp), Number(access.capture), Number(access.history)] },
+    ownerAuditWhenChanged("idea_autonomous_access", at, detail),
+  ]);
+  if (!rows.length) throw steppedUp
+    ? new UserError("Choose an eligible Trusted or Core connector with Ideas enabled", "forbidden")
+    : new UserError("Confirm with your passkey to grant autonomous Ideas access", "needs_stepup");
 }
 
 export interface IdeaSuggestion {
