@@ -13,6 +13,7 @@ import { fillRelay } from "./mail/address";
 import { dashboardResponse } from "./dashboard/page";
 import { masterFrom } from "./core/secrets";
 import { remindRecoveries } from "./owner/email";
+import { APP_VERSION } from "./version";
 import SETUP_GUIDE from "../docs/setup-guide.md";
 
 export interface Env {
@@ -28,8 +29,6 @@ export interface Env {
   AUTHSERV_ID?: string;        // optional: require this authserv-id in the topmost Authentication-Results header
   UPSTREAM_REPO?: string;      // owner/name of the upstream repo, for the "update available" check
 }
-
-const VERSION = "0.5.0";
 
 /**
  * The install's public URL: PUBLIC_URL when set; otherwise the URL the owner claimed the install on (pinned at claim,
@@ -77,11 +76,11 @@ export default {
     const e2 = { ...env, PUBLIC_URL: base, MASTER: master };
     if (isOAuthPath(url.pathname)) return oauthFetch(req, e2, ctx, { db, fire, mail: mailDeps(env), docs: env.DOCS ?? null });
     if (req.method === "GET" && url.pathname.startsWith("/dl/")) return serveDownload(env.DOCS, master, url.pathname.slice(4));
-    if (url.pathname === "/api/health") return json({ ok: true, version: VERSION });
+    if (url.pathname === "/api/health") return json({ ok: true, version: APP_VERSION });
     // The setup guide (SETUP-REDESIGN.md B6): public, the same for every install of this release, no instance data.
     if (url.pathname === "/setup/v1.md") return new Response(fillRelay(SETUP_GUIDE, null), { headers: { "content-type": "text/markdown; charset=utf-8", "cache-control": "public, max-age=3600", "access-control-allow-origin": "*" } });
     if (url.pathname === "/setup/latest" || url.pathname === "/setup") return new Response(null, { status: 302, headers: { location: "/setup/v1.md" } });
-    if (url.pathname.startsWith("/api/owner/")) return handleOwner({ db, env: e2, publicUrl: base, mail: mailDeps(env), fire, version: VERSION, docs: env.DOCS ?? null }, req);
+    if (url.pathname.startsWith("/api/owner/")) return handleOwner({ db, env: e2, publicUrl: base, mail: mailDeps(env), fire, version: APP_VERSION, docs: env.DOCS ?? null }, req);
     if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) return dashboardResponse();
     return json({ error: "not_found" }, 404);
   },

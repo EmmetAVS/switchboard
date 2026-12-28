@@ -130,7 +130,7 @@ async function ideasView() {
         <p class="muted small">Historical search exposes matching titles and summaries. Results are treated as Limited information. Enabling this permission also makes that account’s calls without a session subject to the Limited write floor.</p>
         ${access.grants.length ? access.grants.map((grant) => `<div class="ideas-grant">
           <p><b>${shown(grant.client_name || "Connector")}</b> <span class="muted">${shown(ideaAccount(grant))} · ${esc(ideaTrust[grant.trust])}</span></p>
-          <p class="idtag">${esc(grant.gid)}${grant.created_at == null ? "" : ` · Connected ${esc(ideaTime(grant.created_at))}`}</p>
+          <p class="idtag">${esc(grant.gid)}${grant.grant_fingerprint ? ` · Fingerprint ${esc(grant.grant_fingerprint)}` : ""}${grant.created_at == null ? "" : ` · Connected ${esc(ideaTime(grant.created_at))}`}</p>
           <form data-autonomous="${esc(grant.gid)}"><fieldset${access.enabled ? "" : " disabled"}>
             <legend class="ideas-sr">Archive permissions for ${esc(ideaCred(grant))}</legend>
             <label><input type="checkbox" name="capture"${grant.autonomous_capture ? " checked" : ""}> Automatic capture</label>

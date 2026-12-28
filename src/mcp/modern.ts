@@ -1,9 +1,11 @@
+import { APP_VERSION } from "../version";
+
 // MCP 2026-07-28 Streamable HTTP. Request metadata describes the protocol,
 // never the caller's identity, retained context, or authority.
 export const MODERN_PROTOCOL = "2026-07-28";
 export const LEGACY_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 export const SUPPORTED_PROTOCOLS = [MODERN_PROTOCOL, ...LEGACY_PROTOCOLS];
-export const SERVER_INFO = { name: "agent-switchboard", version: "0.1.0" };
+export const SERVER_INFO = { name: "agent-switchboard", version: APP_VERSION };
 
 const VERSION = "io.modelcontextprotocol/protocolVersion";
 const CAPABILITIES = "io.modelcontextprotocol/clientCapabilities";
