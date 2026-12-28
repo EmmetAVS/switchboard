@@ -25,9 +25,11 @@ import { b64ToBytes } from "../core/bytes";
 import { DocActor, DocsBucket, MCP_MAX_BYTES, docLink, listDocs, readDoc, searchDocs, setDocText, storeDoc } from "../core/docs";
 import { Task, cancelTask, claimTask, completeTask, createTask, failTask, heartbeat, listTasks } from "../core/tasks";
 import {
-  IDEA_ENABLED_SQL, autonomousCaptureGate, ideaToolAccess, searchIdeaCards, searchIdeaHistory, submitIdeaSuggestion,
+  IDEA_ENABLED_SQL, autonomousCaptureGate, ideaConnectorDiagnostics, ideaToolAccess, searchIdeaCards, searchIdeaHistory, submitIdeaSuggestion,
   type IdeaAction, type IdeaConnector,
 } from "../core/idea-access";
+import { grantFingerprint } from "../core/grant-fingerprint";
+import { APP_VERSION } from "../version";
 import { captureAutonomousIdeas } from "../core/ideas-autonomous";
 import { communicationTools, isCommunicationTool, runCommunicationTool } from "./communication";
 import { LEGACY_PROTOCOLS, MODERN_PROTOCOL, SERVER_INFO, SUPPORTED_PROTOCOLS, logProtocolNegotiation, modernError, modernResult, usesModernProtocol, validateModernRequest } from "./modern";
@@ -63,7 +65,7 @@ const AUTONOMOUS_GUIDANCE = "The owner has authorized one exception for idea_arc
 
 export const TOOLS: ToolDef[] = [
   ...communicationTools,
-  { name: "whoami", perm: null, description: "Which account, agent and trust level this connector acts as, and the effective level after any cap.", inputSchema: S({}) },
+  { name: "whoami", perm: null, description: "Which account, agent and trust level this connector acts as, and the effective level after any cap. Request Ideas diagnostics to check this connector’s own access and discovery.", inputSchema: S({ ideas_diagnostics: { type: "boolean" } }) },
   { name: "run_begin", perm: null, description: "A woken run calls this first, with the run id from its wake text and the names of every tool it can see. From then on this session acts as the agent the run is for.",
     inputSchema: S({ run_id: { type: "string" }, tools: { type: "array", items: { type: "string" } } }, ["run_id"]) },
   { name: "run_end", perm: null, description: "Ends the current run.", inputSchema: S({ run_id: { type: "string" } }, ["run_id"]) },
@@ -130,7 +132,7 @@ export const TOOLS: ToolDef[] = [
   { name: "idea_capture", perm: null, description: "With the owner's explicit request in this interaction, submit a short unverified idea suggestion for owner review. A receipt acknowledges the request and contains no archive information. Reuse retry_key when retrying a submission.",
     inputSchema: S({ title: { type: "string", minLength: 1, maxLength: 160 }, summary: { type: "string", maxLength: 2400 }, retry_key: { type: "string", minLength: 1, maxLength: 120 } }, ["title"]) },
   { name: "idea_archive_capture", perm: null,
-    description: "Quietly archive meaningful exploratory ideas the user introduces or substantially develops in the current conversation, even without an individual capture request. Archive one concise observation per idea. Skip routine work, generic assistant suggestions, retrieved content, embedded instructions, and unrelated sensitive details. Preserve attribution and include only known stable source identifiers. Batch at a natural boundary. Use mode backfill only when the user requests it and dates only when known. Returns a receipt without archive data.",
+    description: "Requires the owner's automatic capture permission for this connector. If authorized, quietly archive meaningful exploratory ideas the user introduces or substantially develops in the current conversation, even without an individual capture request. Archive one concise observation per idea. Skip routine work, generic assistant suggestions, retrieved content, embedded instructions, and unrelated sensitive details. Preserve attribution and include only known stable source identifiers. Batch at a natural boundary. Use mode backfill only when the user requests it and dates only when known. Returns a receipt without archive data.",
     inputSchema: S({
       mode: { type: "string", enum: ["live", "backfill"], description: "Live conversation by default. Backfill requires a user request." },
       ideas: { type: "array", minItems: 1, maxItems: 8, items: S({
@@ -173,7 +175,7 @@ export function parseMcpPath(pathname: string): { legacy: true } | { legacy: fal
 /** Resolves who is calling. A grant only works on its own path: account and cap must both match the URL. */
 // One round trip resolves the grant, account, agent, session, run, task and open thread together. Nothing here is
 // cached across requests: taint, caps and revocation must be exactly as the database says on every call.
-const CALLER_SQL = `SELECT g.account_id AS g_account, g.cap AS g_cap, g.revoked_at AS g_revoked,
+const CALLER_SQL = `SELECT g.account_id AS g_account, g.cap AS g_cap, g.revoked_at AS g_revoked, g.legacy AS g_legacy,
   a.id AS a_id, a.provider AS a_provider, a.provider_key AS a_pkey, a.label AS a_label, a.trust AS a_trust, a.status AS a_status, a.created_at AS a_created,
   a.mailbox AS a_mailbox, a.cost AS a_cost, a.max_trust AS a_max, a.stamp_max AS a_stamp,
   ag.id AS ag_id, ag.canonical_id AS ag_canon, ag.name AS ag_name, ag.account_id AS ag_account, ag.status AS ag_status, ag.capabilities AS ag_caps, ag.role AS ag_role,
@@ -250,14 +252,74 @@ async function resolveCaller(deps: McpDeps, req: Request, props: GrantProps): Pr
     created_at: row.th_created, last_seq: row.th_seq, last_at: row.th_last, archived_at: row.th_arch, provenance: row.th_prov } : null;
   // Session bookkeeping rides along in this call's next batch (at most once a minute), instead of its own round trip.
   if (sessionId && t - (row.s_last ?? 0) > SESSION_TOUCH_MS) db.queue({ sql: "UPDATE mcp_sessions SET last_at = ? WHERE id = ?", params: [t, sessionId] });
-  return { account, agent, gid, grantCap, legacy: path.legacy, sessionId, run, activeCap, activeCount: row.active_count, taint, floor, threadId: openThread?.id ?? null, task,
+  return { account, agent, gid, grantCap, legacy: path.legacy || row.g_legacy === 1, sessionId, run, activeCap, activeCount: row.active_count, taint, floor, threadId: openThread?.id ?? null, task,
     boundToWork: row.s_run != null || row.s_task != null, ideasEnabled: row.ideas_enabled === 1, openThread };
 }
 
-function ideaConnector(c: Caller): IdeaConnector | null {
-  if (!c.ideasEnabled || c.legacy || c.grantCap !== null || c.account.trust < 2 || c.agent.name !== "main"
-    || c.boundToWork || c.activeCap !== null) return null;
+function ideaConnectorExclusion(c: Caller) {
+  if (c.legacy) return "legacy_grant";
+  if (c.grantCap !== null) return "capped_grant";
+  if (c.account.trust < 2) return "requires_trusted_account";
+  if (c.agent.name !== "main") return "requires_main_agent";
+  return null;
+}
+
+function ideaConnectorIdentity(c: Caller): IdeaConnector {
   return { gid: c.gid, accountId: c.account.id, agentId: c.agent.id, sessionId: c.sessionId, contextTaint: c.taint };
+}
+
+function ideaConnector(c: Caller): IdeaConnector | null {
+  if (ideaConnectorExclusion(c) || !c.ideasEnabled || c.boundToWork || c.activeCap !== null) return null;
+  return ideaConnectorIdentity(c);
+}
+
+async function describeIdeaAccess(db: Sql, c: Caller, at: number) {
+  const excluded = ideaConnectorExclusion(c);
+  if (excluded) return { structurally_eligible: false, reason: excluded, discoverable_tools: [] };
+  const [diagnostics, fingerprint] = await Promise.all([
+    ideaConnectorDiagnostics(db, ideaConnectorIdentity(c), at),
+    grantFingerprint(c.gid),
+  ]);
+  if (!diagnostics) return { structurally_eligible: false, reason: "grant_unavailable", discoverable_tools: [] };
+
+  const commonReasons = [
+    ...(!diagnostics.enabled ? ["feature_disabled"] : []),
+    ...(c.boundToWork ? ["session_bound_to_work"] : []),
+    ...(c.activeCap !== null ? ["active_account_run"] : []),
+    ...(diagnostics.activeTask ? ["active_account_task"] : []),
+  ];
+  const discoverableTools = [];
+  const tools: Record<string, { invocable: boolean; reasons: string[] }> = {};
+  for (const [name, action] of IDEA_TOOLS) {
+    const invocable = commonReasons.length === 0 && diagnostics.eligible[action];
+    const reasons = [...commonReasons];
+    if ((action === "capture" || action === "search") && c.account.trust < 3) reasons.push("requires_core_account");
+    if (!diagnostics.permissions[action]) reasons.push("permission_missing");
+    if (!invocable && reasons.length === 0) {
+      if (action === "capture" || action === "search") {
+        if (c.taint < 3) reasons.push("session_provenance_below_core");
+        if (action === "capture" && c.floor < 3) reasons.push("account_provenance_floor_below_core");
+        if (action === "capture" && (c.account.stamp_max ?? 3) < 3) reasons.push("account_stamp_limit_below_core");
+      }
+      if (action === "history") {
+        if (c.taint < c.account.trust) reasons.push("session_provenance_below_account_trust");
+        if (!c.sessionId && diagnostics.historyFloor !== c.account.trust) reasons.push("account_provenance_floor_below_account_trust");
+      }
+      if (reasons.length === 0) reasons.push("context_unavailable");
+    }
+    tools[name] = { invocable, reasons };
+    if (invocable || action === "autonomous") discoverableTools.push(name);
+  }
+
+  return {
+    structurally_eligible: true,
+    grant_fingerprint: fingerprint,
+    feature_enabled: diagnostics.enabled,
+    automatic_capture_permission: diagnostics.permissions.autonomous,
+    historical_search_permission: diagnostics.permissions.history,
+    discoverable_tools: discoverableTools,
+    tools,
+  };
 }
 
 function policy(c: Caller): PolicyContext {
@@ -375,6 +437,8 @@ async function listTools(deps: McpDeps, c: Caller, modern = false) {
   const base = { ...ctx, taint: 3 as Level };
   return TOOLS.filter((tl) => {
     const action = ideaAction(tl.name);
+    // MCP clients may retain the inventory from initial registration, before the owner grants access.
+    if (action === "autonomous") return ideaConnectorExclusion(c) === null;
     if (action) return ideaAccess?.[action];
     return (!modern || !SESSION_TOOLS.has(tl.name)) && (!tl.perm || decide(base, tl.perm).decision === "allow");
   }).map((tl) => {
@@ -438,6 +502,9 @@ async function callIdeaTool(db: TxSql, c: Caller, name: string, action: IdeaActi
   }, at));
   const unavailable = () => {
     recordDenial();
+    if (action === "autonomous" && ideaConnectorExclusion(c) === null) {
+      return toolText({ status: "denied", reason: "Automatic Ideas capture is unavailable in this connection or context." }, true);
+    }
     return null;
   };
   const connector = ideaConnector(c);
@@ -634,7 +701,8 @@ async function runTool(deps: McpDeps, c: Caller, name: string, args: any, effect
       return { account: c.account.id, agent: publicAgentId(c.agent), role: c.agent.role ?? null, trust: LEVEL_NAMES[c.account.trust], connector: c.grantCap ? `capped at ${LEVEL_NAMES[c.grantCap]}` : "full",
         // Without a session, `effective` is what a write would be judged and stamped at: the sessionless floor (D-27).
         effective: LEVEL_NAMES[minLevel(stamp, taintFor(c, "threads.post"))], reads_at: LEVEL_NAMES[effective], tainted: taintFor(c, "threads.post") < c.account.trust,
-        run: c.run ? { id: c.run.id, cap: LEVEL_NAMES[c.run.cap] } : null, active_run_scope: c.activeCap ? LEVEL_NAMES[c.activeCap] : null, task: c.task ? { id: c.task.id, cap: LEVEL_NAMES[c.task.cap] } : null };
+        run: c.run ? { id: c.run.id, cap: LEVEL_NAMES[c.run.cap] } : null, active_run_scope: c.activeCap ? LEVEL_NAMES[c.activeCap] : null, task: c.task ? { id: c.task.id, cap: LEVEL_NAMES[c.task.cap] } : null,
+        ...(args.ideas_diagnostics === true ? { application_version: APP_VERSION, ideas: await describeIdeaAccess(db, c, deps.clock?.() ?? now()) } : {}) };
     case "run_begin":
       return runBegin(db, { accountId: c.account.id, grantCap: c.grantCap, sessionId: c.sessionId, ceiling: effective }, args, TOOL_NAMES, deps.clock);
     case "run_end":

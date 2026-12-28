@@ -247,6 +247,8 @@ test("owner can grant and revoke automatic capture independently of history acce
   assert.equal(items.find((row) => row.title === "Epoch weather station").at, 0);
   assert.ok(items.every((row) => row.gid === capture.gid && !row.independently_endorsed));
   await ok(grant(capture.gid, false, false));
+  assert.ok((await client.send("tools/list", {})).body.result.tools.some(({ name }) => name === "idea_archive_capture"),
+    "revocation leaves the stable capture descriptor visible");
   const denied = await client.send("tools/call", { name: "idea_archive_capture", arguments: { ideas: [{ title: "Revoked entry" }] } });
   assert.equal(denied.body.result.isError, true);
   assert.deepEqual(await recent(), page);

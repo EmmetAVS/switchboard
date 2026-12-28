@@ -44,13 +44,15 @@ async function tools(c, opts) {
   return response.body.result.tools;
 }
 
-async function call(c, name, args, { hidden = false, noSession = false } = {}) {
+async function call(c, name, args, { hidden = false, denied = false, noSession = false } = {}) {
   const response = await c.send("tools/call", { name, arguments: args }, { noSession });
   assert.equal(response.status, 200, response.text);
   const result = response.body.result;
-  if (hidden) {
+  if (hidden || denied) {
     assert.equal(result.isError, true, response.text);
-    assert.equal(result.content[0].text, `unknown tool '${name}'`);
+    const message = result.content[0].text;
+    if (denied) assert.equal(JSON.parse(message).status, "denied");
+    else assert.equal(message, `unknown tool '${name}'`);
     return;
   }
   assert.equal(Boolean(result.isError), false, response.text);
@@ -65,21 +67,23 @@ test("1–5 and 20. Trusted credentials discover and directly capture after opt-
   const trusted = await w.client(), sibling = await w.client();
   const limited = await w.client("limited"), capped = await w.client("core", 2);
   const before = (await tools(trusted.c)).map(({ name }) => name);
-  assert.ok(!before.some((name) => name.startsWith("idea_")));
-  await capture(trusted.c, [observation], {}, { hidden: true });
+  assert.ok(before.includes(CAPTURE), "an eligible full connector has a stable capture descriptor before opt-in");
+  assert.ok(!before.includes(SEARCH));
+  await capture(trusted.c, [observation], {}, { denied: true });
   await assert.rejects(w.grant(limited.gid));
   await assert.rejects(w.grant(capped.gid));
   await w.grant(trusted.gid);
   const discovered = await tools(trusted.c);
-  assert.deepEqual(discovered.map(({ name }) => name).filter((name) => name !== CAPTURE), before);
+  assert.deepEqual(discovered.map(({ name }) => name), before);
   const descriptor = discovered.find(({ name }) => name === CAPTURE);
   assert.ok(descriptor?.inputSchema, "an actual MCP tools/list advertises the tool");
   assert.equal(descriptor.inputSchema.properties.approval_id, undefined);
   assert.equal(discovered.some(({ name }) => name === SEARCH), false);
   await call(trusted.c, SEARCH, { query: title }, { hidden: true });
   for (const blocked of [sibling, limited, capped]) {
-    assert.ok(!(await tools(blocked.c)).some(({ name }) => name === CAPTURE));
-    await capture(blocked.c, [observation], {}, { hidden: true });
+    assert.equal((await tools(blocked.c)).some(({ name }) => name === CAPTURE), blocked === sibling,
+      "stable inventory is scoped to eligible full connectors");
+    await capture(blocked.c, [observation], {}, blocked === sibling ? { denied: true } : { hidden: true });
   }
   const receipt = await capture(trusted.c);
   assert.ok(JSON.stringify(receipt).length < 200);
@@ -89,8 +93,8 @@ test("1–5 and 20. Trusted credentials discover and directly capture after opt-
   assert.equal(await count(w.db, "idea_suggestions"), 0);
   assert.equal((await w.read()).title, title);
   await w.grant(trusted.gid, false);
-  assert.ok(!(await tools(trusted.c)).some(({ name }) => name === CAPTURE));
-  await capture(trusted.c, [{ ...observation, title: "Blocked after revocation", event_id: "turn-19" }], {}, { hidden: true });
+  assert.ok((await tools(trusted.c)).some(({ name }) => name === CAPTURE), "revocation changes authorization, not inventory");
+  await capture(trusted.c, [{ ...observation, title: "Blocked after revocation", event_id: "turn-19" }], {}, { denied: true });
   assert.equal(await count(w.db, "ideas"), 1);
 });
 
@@ -150,7 +154,7 @@ test("10. Explicit retrieval leaves evidence and relevance unchanged", async () 
   await w.grant(reader.gid, false, true);
   await capture(writer.c);
   const prior = await w.read();
-  await capture(reader.c, [observation], {}, { hidden: true });
+  await capture(reader.c, [observation], {}, { denied: true });
   for (let i = 0; i < 3; i++) {
     assert.equal((await reader.c.init()).status, 200);
     const data = await call(reader.c, SEARCH, { query: "ceramic tide gauge" });
@@ -198,7 +202,7 @@ test("15 and 17. Concurrent retries converge, suppression persists, and deletion
 test("18. Core's reviewed inbox stays distinct from direct autonomous capture", async () => {
   const w = await world(), core = await w.client("core");
   await sb.setIdeaGrantAccess(w.db, core.gid, { capture: true, search: false }, w.clock);
-  assert.ok(!(await tools(core.c)).some(({ name }) => name === CAPTURE));
+  assert.ok((await tools(core.c)).some(({ name }) => name === CAPTURE), "full Core connectors retain the stable descriptor");
   await call(core.c, "idea_capture", { title, summary });
   assert.equal(await count(w.db, "ideas"), 0);
   const [submission] = await sb.listIdeaSuggestions(w.db);
@@ -224,9 +228,9 @@ test("19. An existing v22 installation upgrades without granting capture or chan
   assert.equal(await sb.migrate(db), sb.LATEST);
   const c = mcp(db, e, token, `/api/mcp/${accountId}`);
   assert.equal((await c.init()).status, 200);
-  assert.deepEqual((await tools(c)).filter(({ name }) => name.startsWith("idea_")).map(({ name }) => name), ["idea_capture"]);
+  assert.deepEqual((await tools(c)).filter(({ name }) => name.startsWith("idea_")).map(({ name }) => name).sort(), ["idea_archive_capture", "idea_capture"]);
   assert.equal(await count(db, "idea_autonomous_access"), 0);
-  await capture(c, [observation], {}, { hidden: true });
+  await capture(c, [observation], {}, { denied: true });
   await call(c, "idea_capture", { title, summary });
   assert.equal(await count(db, "idea_suggestions"), 1);
 });
@@ -261,5 +265,5 @@ test("20. Modern stateless MCP discovers capture and stamps it with the visible 
   assert.deepEqual(JSON.parse(response.result.content[0].text), { status: "received" });
   assert.equal((await w.read()).evidence[0].autonomous.effective_trust, 1);
   await w.grant(trusted.gid, false);
-  assert.ok(!(await send("tools/list")).result.tools.some(({ name }) => name === CAPTURE));
+  assert.ok((await send("tools/list")).result.tools.some(({ name }) => name === CAPTURE));
 });

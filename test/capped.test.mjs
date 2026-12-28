@@ -40,7 +40,7 @@ test("a capped grant can't exceed its level: Core account, Trusted cap", async (
   const fullNames = (await fl.send("tools/list", {})).body.result.tools.map((t) => t.name);
   assert.ok(fullNames.includes("notes_set_state") && !fullNames.includes("agent_create") && fullNames.length > names.length, "the full connector on the same account lists more");
   const mu = mcp(db, e, (await connect(db, e, { accountId: "muse-ann" })).token, "/api/mcp/muse-ann"); await mu.init();
-  assert.deepEqual((await mu.send("tools/list", {})).body.result.tools.map((t) => t.name).sort(), [...names].sort(), "a Trusted account and a Trusted-capped Core account list the same tools");
+  assert.deepEqual((await mu.send("tools/list", {})).body.result.tools.map((t) => t.name).sort(), [...names, "idea_archive_capture"].sort(), "only the full Trusted connector exposes the capture descriptor");
   await sb.createNote(db, { id: "owner", effective: 3, provenance: 3 }, { path: "profile", description: "Who the owner is", body: "p", state: "before" });
   const made = await c.tool("notes_set_state", { path: "profile", state: "sneaky" });
   assert.equal(made.isError, true); assert.equal(made.data.status, "needs owner"); assert.equal(made.data.effective, "trusted");

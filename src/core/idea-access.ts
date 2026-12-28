@@ -1,6 +1,7 @@
 import type { Sql, Stmt } from "../storage/sql";
 import { auditStmt } from "./audit";
 import { floorSql } from "./floor";
+import { grantFingerprint } from "./grant-fingerprint";
 import { now, randomId, UserError } from "./ids";
 import { captureIdea } from "./ideas";
 import { archiveRef, checkFields, ideaText } from "./ideas-input";
@@ -10,6 +11,8 @@ import type { Level } from "../policy/levels";
 export const IDEA_ENABLED_SQL = "EXISTS (SELECT 1 FROM switches WHERE key = 'setting:ideas_enabled' AND value = '1')";
 const FULL_TRUSTED = "g.revoked_at IS NULL AND g.legacy = 0 AND g.cap IS NULL AND a.trust >= 2 AND a.status = 'active' AND ag.status = 'active'";
 const FULL_CORE = `${FULL_TRUSTED} AND a.trust = 3`;
+const ACTIVE_ACCOUNT_TASK = `SELECT 1 FROM agents worker JOIN tasks t ON t.claimed_by = worker.id
+  WHERE worker.account_id = a.id AND t.status = 'claimed' AND t.lease_until > req.at`;
 const LIVE_IDEA = "i.suppressed = 0 AND i.status NOT IN ('abandoned', 'rejected')";
 
 export interface IdeaConnector {
@@ -47,10 +50,7 @@ const GATE = `WITH request(gid, account_id, agent_id, sid, at, context_taint) AS
       AND (acl.gid IS NOT NULL OR autonomous.gid IS NOT NULL)
       AND (req.sid IS NULL OR (s.id IS NOT NULL AND s.run_id IS NULL AND s.task_id IS NULL))
       AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.account_id = a.id AND r.ended_at IS NULL AND r.ends_at > req.at)
-      AND NOT EXISTS (
-        SELECT 1 FROM agents worker JOIN tasks t ON t.claimed_by = worker.id
-        WHERE worker.account_id = a.id AND t.status = 'claimed' AND t.lease_until > req.at
-      )
+      AND NOT EXISTS (${ACTIVE_ACCOUNT_TASK})
   ), connector_access AS (
     SELECT available.gid,
       available.trust = 3 AND taint = 3 AND suggestion_granted = 1 AND floor = 3 AND available.stamp_max = 3 AS capture,
@@ -94,6 +94,42 @@ export async function ideaToolAccess(db: Sql, caller: IdeaConnector, at: number)
     search: row?.search === 1,
     autonomous: row?.autonomous === 1,
     history: row?.history === 1,
+  };
+}
+
+/** Reads flags for the caller's own full grant alongside the same access checks used by MCP. */
+export async function ideaConnectorDiagnostics(db: Sql, caller: IdeaConnector, at: number) {
+  const [[row]] = await db.batch([{ sql: `${GATE}
+    SELECT ${IDEA_ENABLED_SQL} AS enabled, EXISTS (${ACTIVE_ACCOUNT_TASK}) AS active_task,
+      acl.capture AS suggestion_granted, acl.search AS cards_granted,
+      auto.capture AS autonomous_granted, auto.history AS history_granted,
+      access.capture, access.search, access.autonomous, access.history,
+      CASE WHEN req.sid IS NULL THEN ${floorSql("req.at", { includeIdeas: false })} END AS history_floor
+    FROM request req
+    JOIN grants g ON g.gid = req.gid AND g.account_id = req.account_id
+    JOIN accounts a ON a.id = g.account_id
+    JOIN agents ag ON ag.id = req.agent_id AND ag.account_id = a.id AND ag.name = 'main'
+    LEFT JOIN idea_grant_access acl ON acl.gid = g.gid
+    LEFT JOIN idea_autonomous_access auto ON auto.gid = g.gid
+    LEFT JOIN connector_access access ON access.gid = g.gid
+    WHERE ${FULL_TRUSTED}`, params: gateParams(caller, at) }]);
+  if (!row) return null;
+  return {
+    enabled: row.enabled === 1,
+    activeTask: row.active_task === 1,
+    historyFloor: row.history_floor,
+    permissions: {
+      capture: row.suggestion_granted === 1,
+      search: row.cards_granted === 1,
+      autonomous: row.autonomous_granted === 1,
+      history: row.history_granted === 1,
+    } satisfies ToolAccess,
+    eligible: {
+      capture: row.capture === 1,
+      search: row.search === 1,
+      autonomous: row.autonomous === 1,
+      history: row.history === 1,
+    } satisfies ToolAccess,
   };
 }
 
@@ -227,14 +263,15 @@ export async function getIdeaAccess(db: Sql) {
   ]);
   return {
     enabled: setting[0]?.enabled === 1,
-    grants: (rows as unknown as GrantRow[]).map((row) => ({
+    grants: await Promise.all((rows as unknown as GrantRow[]).map(async (row) => ({
       ...row,
+      grant_fingerprint: await grantFingerprint(row.gid),
       can_review: row.trust === 3,
       capture: row.capture === 1,
       search: row.search === 1,
       autonomous_capture: row.autonomous_capture === 1,
       history_search: row.history_search === 1,
-    })),
+    }))),
   };
 }
 

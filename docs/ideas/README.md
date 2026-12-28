@@ -19,6 +19,17 @@ Select **Turn on Ideas** and confirm with your passkey. This enables dashboard c
 
 The server checks the connector and permission again on every call. Automatic records are observations, even when the connector reports that the user originated the idea. The report is shown as unverified attribution. Automatic evidence does not set an idea to active, create commitments or preferences, or count toward recurring-interest recommendations. One conversation is one episode regardless of how many turns discuss it. Repeated retrieval adds no evidence. An owner can separately endorse an idea or record independent discussions through the owner dashboard.
 
+### If ChatGPT cannot find capture
+
+In ChatGPT, open **Settings → Apps or Plugins → Switchboard** and select **Refresh** on the tool list. Check that `idea_archive_capture` is enabled. For a managed app, an admin may need to use **Configure tools → Refresh** and review new actions. Select Switchboard in a new conversation. [OpenAI's custom MCP guide](https://developers.openai.com/api/docs/guides/custom-mcp-server) covers connection-specific and shared inventories. [Workspace app management](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) explains published snapshots.
+
+Ask for Switchboard `whoami` with `ideas_diagnostics: true`. Match `ideas.grant_fingerprint` to **Ideas → Connector access**. A new OAuth authorization creates a separate grant without the previous permissions. Refresh the existing app first to avoid creating extra grants.
+
+- `discoverable_tools` predicts the Ideas descriptors for a fresh authenticated list. Compare it with the host's actual tool picker. The server cannot inspect the host's saved inventory. Both transports advertise `listChanged: false`, so clients need an explicit refresh to pick up a new descriptor or changed instructions.
+- Full, nonlegacy Trusted and Core main connectors can see the capture descriptor before opt-in. Check `ideas.tools.idea_archive_capture.invocable` and its reasons before sending data. Wait for active work to finish or leave a work-bound session. Permission revocation blocks calls immediately.
+- Limited provenance is preserved on capture. It can block historical search even when the owner allowed search. The two reviewed tools require Core.
+- For a real backfill, ask for batches of up to eight ideas from accessible conversations only. Check **Recent automatic captures**. A receipt can also mean a duplicate, suppression or quota limit.
+
 ### Suggested assistant instruction
 
 Add this only in assistant guidance that applies to the chats where Switchboard is connected:
