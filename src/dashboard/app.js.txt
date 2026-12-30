@@ -396,7 +396,31 @@ async function consentScreen(pendingId) {
 
 // ---------- the signed-in dashboard ----------
 // [id, nav label, page subtitle]
-const TABS = [["home", "Home", "What needs you, and how things stand."], ["graph", "Graph", "Notes coloured by folder, linked by [[links]]. Drag the slider to replay history."],
+// Each glyph is decorative. Navigation and actions retain their text labels.
+const glyphs = {
+  home: "M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z",
+  accounts: "M15 21v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M12 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0M16 4a3.5 3.5 0 0 1 0 7m2 3a5 5 0 0 1 4 5v2",
+  graph: "M7 7l9 3M7 17l9-5M8 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0M22 11a3 3 0 1 1-6 0 3 3 0 1 1 6 0M8 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+  tasks: "M3 6l2 2 4-4m-6 9 2 2 4-4m-6 9h6m4-14h8m-8 7h8m-8 7h8",
+  approvals: "M12 2 3 6v5q0 7 9 11 9-4 9-11V6ZM8 12l3 3 5-6",
+  threads: "M21 11a9 8 0 0 1-9 8q-2 0-4-.7L3 21l1.5-5.5A9 8 0 1 1 21 11ZM8 11h.1m3.9 0h.1m3.9 0h.1",
+  ideas: "M9 17c0-3-4-4-4-8a7 7 0 1 1 14 0c0 4-4 5-4 8Zm1 4h4",
+  docs: "M5 3h9l5 5v13H5ZM14 3v6h5M9 13h6m-6 4h4",
+  mail: "M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2ZM3 7l9 6 9-6",
+  activity: "M2 12h5l3-9 4 18 3-9h5",
+  settings: "M3 7h4m5 0h9M3 17h9m5 0h4M12 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M17 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0",
+  arrow: "M5 19 19 5M6 5h13v13", check: "M5 12l5 5 9-10",
+  spark: "M10 3Q10 12 2 13q8 1 8 9 1-8 9-9-8-1-9-10ZM19 2v6m-3-3h6",
+  warnings: "M10 4q2-3 4 0l8 14q1 3-2 3H4q-3 0-2-3ZM12 9v5m0 3v.1",
+  menu: "M3 6h18M3 12h18M3 18h18"
+};
+const icon = (key) => `<svg class="glyph" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${glyphs[key]}"/></svg>`;
+const navigation = [
+  ["Workspace", ["home", "accounts", "tasks", "approvals", "threads"]],
+  ["Library", ["graph", "ideas", "docs"]],
+  ["System", ["mail", "activity", "settings"]]
+];
+const TABS = [["home", "Home", "Your accounts, tasks and pending decisions at a glance."], ["graph", "Graph", "Notes coloured by folder, linked by [[links]]. Drag the slider to replay history."],
   ["accounts", "Accounts", "The AI apps connected to your switchboard, and what each may do."], ["tasks", "Tasks", "Work your agents hand to each other, and the limits on it."],
   ["approvals", "Approvals", "Apps asking to connect, blocked actions, and quarantined mail."], ["threads", "Threads", "Conversations between your agents."],
   ["ideas", "Ideas", "Your private record of ideas and how they developed."], ["docs", "Docs", "Files your agents can read."], ["mail", "Mail", "Agent email addresses and where outside mail goes."],
@@ -405,14 +429,32 @@ let stopView = () => {};   // a page with timers or listeners (the graph) sets t
 function shell(tab, body) {
   const badge = (k) => { const n = { approvals: (overview.approvals || 0) + (overview.oauth_pending || 0) + (overview.quarantine || 0), home: (overview.warnings || 0) + (overview.alerts || 0) }[k]; return n ? `<span class="n">${n}</span>` : ""; };
   const [, title, sub] = TABS.find((t) => t[0] === tab) || TABS[0];
-  app.innerHTML = `<header class="top"><a class="brand" href="#home" aria-label="Switchboard home"><span class="mark"></span><span class="bt">Switchboard</span></a>
-    <nav aria-label="Pages">${TABS.map(([k, n]) => `<a href="#${k}" class="${k === tab ? "on" : ""}"${k === tab ? ` aria-current="page"` : ""}>${n}${badge(k)}</a>`).join("")}</nav></header>
-    <div id="view">${overview.recovery_completes_at ? `<div class="banner bad" role="alert"><b>Someone asked to recover this switchboard.</b> It completes ${esc(when(overview.recovery_completes_at))} unless you cancel it. If it wasn't you, cancel now. <button class="small" id="cxrec">Cancel recovery</button></div>` : ""}
+  const links = navigation.map(([group, keys]) => `<div class="nav-group"><span>${group}</span>${keys.map((k) => {
+    const [, name] = TABS.find(([key]) => key === k);
+    return `<a href="#${k}"${k === tab ? ' class="on" aria-current="page"' : ""}>${icon(k)}${name}${badge(k)}</a>`;
+  }).join("")}</div>`).join("");
+  app.innerHTML = `<header class="top"><a class="brand" href="#home" aria-label="Switchboard home"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#7562ed"/><path d="M7 11h9q4 0 4 4v2q0 4 5 4M7 21h2q4 0 4-4v-2q0-4 4-4h8" stroke="white" stroke-width="2.6" fill="none" stroke-linecap="round"/><circle cx="7" cy="11" r="2.4" fill="white"/><circle cx="25" cy="21" r="2.4" fill="white"/></svg>Switchboard</a>
+    <button id="menu" aria-controls="pages" aria-expanded="false" aria-label="Toggle navigation">${icon("menu")}</button>
+    <nav id="pages" aria-label="Pages">${links}</nav></header>
+    <main id="view" data-page="${tab}">
+    <div class="page-head"><h1>${esc(title)}</h1><p>${esc(sub)}</p></div>
+${overview.recovery_completes_at ? `<div class="banner bad" role="alert"><b>Someone asked to recover this switchboard.</b> It completes ${esc(when(overview.recovery_completes_at))} unless you cancel it. If it wasn't you, cancel now. <button class="small" id="cxrec">Cancel recovery</button></div>` : ""}
     ${overview.owner_email_set === false && tab === "home" ? `<div class="banner warn"><b>Add a recovery email.</b> If you lose every passkey, it's how you get back in (after a 24-hour safety wait). <a href="#settings">Add it in Settings</a></div>` : ""}
     ${overview.legacy_id_note && ["home", "accounts", "mail"].includes(tab) ? `<div class="banner ok" id="legacynote"><b>Agent ids now include the app</b>, for example <span class="mono">main.personal.claude</span>. Copies you already made outside this dashboard (a standing instruction you already sent, Claude's routine prompt, saved email addresses) use the old form, and they still work. New prompts and addresses use the new form. <button id="legacyok" class="small">Got it</button></div>` : ""}
     ${overview.tasks_paused ? `<div class="banner warn"><b>All tasks are paused.</b> Agents can't create or claim tasks. ${tab === "tasks" ? "Use Resume all tasks below." : '<a href="#tasks">Resume in Tasks</a>'}</div>` : ""}
-    <div class="page-head"><h1>${esc(title)}</h1><p>${esc(sub)}</p></div><div id="vb">${body}</div></div>`;
-  const on = app.querySelector("nav a.on"); if (on) on.scrollIntoView({ block: "nearest", inline: "nearest" });
+    <div id="vb">${body}</div></main>`;
+  const menu = $("#menu"), pages = $("#pages");
+  const toggleMenu = (open) => menu.setAttribute("aria-expanded", String(open));
+  menu.onclick = () => toggleMenu(menu.getAttribute("aria-expanded") !== "true");
+  pages.onclick = (event) => { if (event.target.closest("a")) toggleMenu(false); };
+  menu.parentElement.onfocusout = (event) => {
+    if (event.relatedTarget && !menu.parentElement.contains(event.relatedTarget)) toggleMenu(false);
+  };
+  menu.parentElement.onkeydown = (event) => {
+    if (event.key === "Escape" && menu.getAttribute("aria-expanded") === "true") { toggleMenu(false); menu.focus(); }
+  };
+  const active = pages.querySelector(".on");
+  if (active) pages.scrollTop = Math.max(0, active.offsetTop + active.offsetHeight - pages.clientHeight);
   if ($("#legacyok")) $("#legacyok").onclick = act(async () => { await api("POST", "/notices/legacy-ids/dismiss"); render(); });
   if ($("#cxrec")) $("#cxrec").onclick = act(async () => { await api("POST", "/recovery/cancel"); toast("Recovery cancelled"); render(); });
 }
@@ -436,7 +478,12 @@ async function render() {
     $("#retry").onclick = () => render();
   }
 }
-const V = (html) => { const vb = $("#vb"); if (!vb) return; vb.innerHTML = html; sectionize(vb); labelTables(vb); enhance(vb); };
+const V = (html) => { const vb = $("#vb"); if (!vb) return; vb.innerHTML = html; sectionize(vb);
+  const page = vb.parentElement.dataset.page;
+  if (["threads", "docs", "approvals", "mail", "tasks", "accounts"].includes(page)) {
+    vb.querySelectorAll(".empty").forEach((el) => el.insertAdjacentHTML("afterbegin", icon(page)));
+  }
+  labelTables(vb); enhance(vb); };
 
 // ---------- Home: the setup checklist and "Get help from your AI" (SETUP-REDESIGN.md B6) ----------
 const SETUP_STEPS = [["backup_codes", "Backup codes", "#settings", "choose Make backup codes in Settings and save them somewhere safe", true], ["account", "First account", "#accounts", "add an account for your AI app", true],
@@ -457,27 +504,55 @@ function helpPrompt(left) {
   const todo = left.map(([, name, , how], i) => `(${i + 1}) ${name.replace(" (optional)", "")}: ${how}`).join("; ");
   return `I'm setting up Switchboard, my own hub for my AI apps, at ${location.origin}. Read its setup guide at ${location.origin}/setup/v1.md and walk me through ${left.length ? `these remaining steps, one at a time, waiting for me to say done: ${todo}.` : "anything I ask about."} Don't ask me for passwords, codes or tokens: I type those into the Switchboard page myself.`;
 }
-function setupCard() {
-  const st = overview.setup; if (!st) return "";
-  const steps = SETUP_STEPS.filter(([k]) => st[k] !== null);   // a step whose flag is null does not apply (no app wakes by email)
-  const required = steps.filter((x) => x[4]), left = steps.filter(([k]) => !st[k]);
-  const complete = required.every(([k]) => st[k]) && lsGet("sb.setup") !== "show";
-  queueMicrotask(() => {
-    if ($("#hideset")) $("#hideset").onclick = () => { lsSet("sb.setup", null); render(); };
-    if ($("#helpcopy")) $("#helpcopy").onclick = () => navigator.clipboard.writeText(helpPrompt(left)).then(() => toast("Copied: paste it into your AI"));
-    if ($("#helpfull")) $("#helpfull").onclick = act(async () => {
-      const g = await fetch("/setup/v1.md").then((r) => r.text());
-      await navigator.clipboard.writeText(`${helpPrompt(left).replace(/Read its setup guide at \S+ and/, "Use its setup guide, below, and")}\n\n---\n${g}`); toast("Copied with the guide");
-    });
+function homeSetup() {
+  const st = overview.setup;
+  if (!st) return { checklist: "", help: "" };
+  const steps = SETUP_STEPS.filter(([key]) => st[key] !== null);
+  const required = steps.filter((step) => step[4]);
+  const done = required.filter(([key]) => st[key]).length;
+  const left = steps.filter(([key]) => !st[key]);
+  const forced = lsGet("sb.setup") === "show";
+  const showChecklist = done < required.length || forced;
+  const prompt = helpPrompt(left);
+
+  const checklist = showChecklist ? `<section class="home-card home-setup" aria-labelledby="home-setup-title">
+    <div class="home-card-head">
+      <h2 id="home-setup-title">Setup checklist</h2>
+      ${forced ? '<button type="button" class="small ghost" id="hideset">Hide</button>' : ""}
+    </div>
+    <label class="home-progress">
+      <span>${done} of ${required.length} required steps complete</span>
+      <progress max="${required.length || 1}" value="${required.length ? done : 1}"></progress>
+    </label>
+    <ul class="home-steps">${steps.map(([key, name, href, how, isRequired]) => `<li>
+      <span class="home-status${st[key] ? " is-done" : ""}" role="img" aria-label="${st[key] ? "Complete" : "Incomplete"}">${st[key] ? icon("check") : ""}</span>
+      <div class="home-step">
+        <div><b>${esc(name.replace(" (optional)", ""))}</b>${isRequired ? "" : '<span class="home-optional">Optional</span>'}</div>
+        ${st[key] ? "" : `<a href="${esc(href)}">${esc(how.charAt(0).toUpperCase() + how.slice(1))}</a>`}
+      </div>
+    </li>`).join("")}</ul>
+  </section>` : "";
+
+  const help = `<details class="home-card home-help">
+    <summary><span class="home-icon home-spark">${icon("spark")}</span><span>Get help from your AI</span></summary>
+    <div class="home-help-body">
+      <p class="small muted">Paste this prompt into your AI assistant to ${left.length ? "walk through your remaining setup steps" : "ask questions about your switchboard"}.</p>
+      <pre class="prewrap small">${esc(prompt)}</pre>
+      <div class="row"><button type="button" class="primary" id="helpcopy">Copy prompt</button><button type="button" id="helpfull">Copy with the guide included</button></div>
+      <p class="small muted">Include the guide if your assistant can't open links.</p>
+    </div>
+  </details>`;
+  return { checklist, help, prompt };
+}
+function wireHomeSetup(prompt) {
+  if ($("#hideset")) $("#hideset").onclick = () => { lsSet("sb.setup", null); render(); };
+  if ($("#helpcopy")) $("#helpcopy").onclick = act(async () => {
+    await navigator.clipboard.writeText(prompt); toast("Copied: paste it into your AI");
   });
-  const help = `<p class="small muted">Paste this into Claude, ChatGPT, Muse or any assistant: it reads this switchboard's setup guide and ${left.length ? "walks you through what's left" : "answers questions about it"}. The dashboard itself explains each step too.</p>
-    <pre class="prewrap small">${esc(helpPrompt(left))}</pre>
-    <div class="row"><button class="primary" id="helpcopy">Copy</button><button id="helpfull">Copy with the guide included</button>${lsGet("sb.setup") === "show" ? `<button id="hideset">Hide</button>` : ""}</div>
-    <p class="small muted">"With the guide included" is for assistants that can't open links.</p>`;
-  // Once setup is done the checklist goes away, but help stays one click away.
-  if (complete) return `<details class="card helpd"><summary>Get help from your AI</summary>${help}</details>`;
-  return `<div class="card"><h2>Setup</h2><ol class="steps check">${steps.map(([k, name, href, how]) => `<li class="${st[k] ? "done" : ""}"><span class="tick" aria-label="${st[k] ? "done" : "to do"}">${st[k] ? "✓" : ""}</span> <b>${esc(name)}</b>${st[k] ? "" : `: <a href="${href}">${esc(how)}</a>`}</li>`).join("")}</ol>
-    <h3>Get help from your AI</h3>${help}</div>`;
+  if ($("#helpfull")) $("#helpfull").onclick = act(async () => {
+    const g = await fetch("/setup/v1.md").then((r) => r.text());
+    await navigator.clipboard.writeText(`${prompt.replace(/Read its setup guide at \S+ and/, "Use its setup guide, below, and")}\n\n---\n${g}`); toast("Copied with the guide");
+  });
 }
 
 // ---------- Warnings: acknowledge one or all, show the acknowledged, and say why in plain words ----------
@@ -486,7 +561,7 @@ function whyLine(why) {
   if (!why || !why.codes || !why.codes.length) return "";
   const parts = why.codes.map((c) => {
     if (c === "other_connectors") { const oc = (why.other_connectors || []).map((x) => `${x.server} (${plural(nTools(x.tools), "tool")})`).join(", ");
-      return `This run was limited to its own Switchboard connector, but the agent also reported tools from ${oc || "other connectors"}. A limited run should have no others.`; }
+      return `This run was limited to its own Switchboard connector, but the agent also reported tools from ${oc ? esc(oc) : "other connectors"}. A limited run should have no others.`; }
     if (c === "no_tools_reported") return "The agent didn't say which tools it had, so the switchboard can't tell whether it kept only its limited connector.";
     if (c === "none_of_ours") return "None of the tools the agent reported belong to this switchboard.";
     if (c === "wrong_connector") return `It used Switchboard through ${why.connector_used ? `the ${esc(why.connector_used)} connector` : "a different connector"}${why.connector_expected ? `, not the ${esc(why.connector_expected)} connector it should use` : ""}.`;
@@ -500,11 +575,14 @@ function warningsBody(w, showAck) {
     ...w.runs.map((r) => ({ id: r.id, ack: r.acknowledged, at: r.at, head: esc(r.kind === "no_checkin" ? "A woken run never checked in" : r.kind === "outside_run" ? "A limited agent called outside a run" : "Run check-in warning"),
       body: `${r.agent ? `<span class="small">${who(r.agent_name, r.agent)}${r.account_name && r.account_name !== r.agent_name ? ` · ${esc(r.account_name)}` : ""} · </span>` : ""}<span class="small">run ${esc(r.run_id || "")}</span><br><span class="small">${esc(r.message || "")}</span>`, why: whyLine(r.why) }))].sort((x, y) => (y.at || 0) - (x.at || 0));
   const open = items.filter((x) => !x.ack).length;
-  const bar = `<div class="wbar"><span class="small muted">${open ? `${plural(open, "warning")} to look at` : "Nothing to look at"}</span><span class="grow"></span>
+  const bar = `<div class="wbar">${open ? `<span class="small muted">${plural(open, "open warning")}</span>` : ""}
     <label class="sw"><span>Show acknowledged</span><input type="checkbox" role="switch" id="wshow" ${showAck ? "checked" : ""}></label>${open ? `<button class="small" id="wackall">Acknowledge all</button>` : ""}</div>`;
-  if (!items.length) return `${bar}${empty("No warnings.", showAck ? "Nothing has been raised yet." : "Alerts and woken runs that never checked in show up here. Acknowledged ones are hidden.", true)}`;
+  if (!items.length) return `<div class="home-warning-empty">
+    <span class="home-status is-done" aria-hidden="true">${icon("check")}</span>
+    <div><b>No open warnings</b><p>${showAck ? "No warnings have been recorded." : "Alerts and missed agent check-ins appear here."}</p></div>
+  </div>${bar}`;
   return bar + items.map((x) => `<div class="banner warn witem${x.ack ? " acked" : ""}"><div class="whead"><b>${x.head}</b>${x.ack ? `<span class="chip">acknowledged</span>` : ""}<span class="grow"></span>
-      ${x.ack ? "" : `<button class="small" data-wack="${esc(x.id)}">Acknowledge</button>`}</div>${x.body}<br><span class="small muted">${when(x.at)}</span>${x.why}</div>`).join("")
+      ${x.ack ? "" : `<button class="small" data-wack="${esc(x.id)}">Acknowledge</button>`}</div>${x.body}<br><span class="small muted">${esc(when(x.at))}</span>${x.why}</div>`).join("")
     + `<p class="small muted">Acknowledging hides a warning here and from the counts. It stays in Activity. This is a check, not a proof.</p>`;
 }
 function wireWarnings() {
@@ -529,15 +607,33 @@ const VIEWS = {
       }),
     ]);
     if (view !== gen) return;
-    const tile = (k, v, href, warn) => `<a class="tile${warn ? " warn" : ""}" href="${href}"><div class="k">${k}</div><div class="v">${v ?? "–"}</div></a>`;
-    V(`${setupCard()}<div class="tiles">${tile("Accounts", overview.accounts, "#accounts")}${tile("Open tasks", overview.tasks_open, "#tasks")}
-        ${tile("Waiting for you", waiting, "#approvals", waiting > 0)}${tile("Quarantined mail", overview.quarantine, "#approvals", overview.quarantine > 0)}</div>
+    const { checklist, help, prompt } = homeSetup();
+    const tile = (kind, label, value, href, active) => `<a class="home-metric${active ? " needs-attention" : ""}" href="${esc(href)}">
+      <span class="home-metric-top"><span class="home-icon home-${kind}">${icon(kind)}</span><span class="home-metric-arrow">${icon("arrow")}</span></span>
+      <span class="home-metric-value">${esc(value ?? "–")}</span><span class="home-metric-label">${esc(label)}</span>
+    </a>`;
+    V(`<div class="home-metrics">
+        ${tile("accounts", "Accounts", overview.accounts, "#accounts")}
+        ${tile("tasks", "Open tasks", overview.tasks_open, "#tasks")}
+        ${tile("approvals", "Waiting for you", waiting, "#approvals", waiting > 0)}
+        ${tile("mail", "Quarantined mail", overview.quarantine, "#approvals", overview.quarantine > 0)}
+      </div>
+      <div class="home-columns${checklist ? " has-setup" : ""}">
+        ${checklist}
+        <div class="home-side">
+          <section class="home-card home-warnings" aria-labelledby="home-warnings-title">
+            <div class="home-card-head"><span class="home-icon home-warnings-icon">${icon("warnings")}</span><h2 id="home-warnings-title">Warnings</h2></div>
+            ${warningsBody(w, showAck)}
+          </section>
+          ${help}
+        </div>
+      </div>
       ${workflow ? `<div class="card"><h2>Waiting for an agent</h2><div id="workflow-requests" aria-live="polite"></div></div>
       <div class="card"><h2>Owner decisions</h2>
         ${table(["Requested by", "Expires", ""], workflow.decisions.map((r) => `<tr><td>${who(r.requester_name, r.requester)}</td>
           <td>${when(r.expires_at)}</td><td><a href="#approvals/${encodeURIComponent(r.id)}">Review request</a></td></tr>`), "No owner requests awaiting confirmation.")}
-        ${workflow.more_decisions ? '<a href="#approvals">See all approvals</a>' : ""}</div>` : '<p role="status">Couldn’t load waiting requests or owner decisions.</p>'}
-      <div class="card"><h2>Warnings</h2>${warningsBody(w, showAck)}</div>`);
+        ${workflow.more_decisions ? '<a href="#approvals">See all approvals</a>' : ""}</div>` : '<p role="status">Couldn’t load waiting requests or owner decisions.</p>'}`);
+    wireHomeSetup(prompt);
     const showRequests = ({ requests, next_before: next }) => {
       $("#workflow-requests").innerHTML = `${table(["Thread", "Waiting for", "Request"], requests.map((r) => {
         const href = `#threads/${encodeURIComponent(r.thread)}`;
@@ -551,7 +647,7 @@ const VIEWS = {
       });
     };
     if (workflow) showRequests(workflow);
-    wireWarnings(showAck);
+    wireWarnings();
   },
 
   async accounts() {
@@ -568,7 +664,7 @@ const VIEWS = {
     // An agent is routing only (D-26): its address, wakes and role. It acts at the account's trust. Retired agents stay listed: ids are for ever.
     const agentRow = (a, g) => `<div class="agr"><div class="rn"><span>${esc(g.display_name)} ${pencil("agent", g.id, g.display_name)} <span class="idtag">${esc(g.id)}</span></span>${g.status === "retired" ? `<span class="chip">retired</span>` : `<span class="agb">${g.name === "main" ? "" : `<button type="button" class="small ghost" data-agwakes="${esc(g.id)}">Wakes</button>`}<button type="button" class="small ghost" data-role="${esc(g.id)}">${g.role ? "Edit role" : "Add role"}</button>${g.name === "main" ? "" : `<button type="button" class="small ghost" data-retire="${esc(g.id)}">Retire</button>`}</span>`}</div>${g.role ? `<div class="muted">${esc(g.role)}</div>` : ""}<div data-rolebox="${esc(g.id)}"></div></div>`;
     const acctCard = (a) => { const agents = d.agents.filter((g) => g.account_id === a.id), wakes = d.wakes.filter((w) => agents.some((g) => g.id === w.agent_id)), conns = d.grants.filter((g) => g.account_id === a.id).length, paused = a.status !== "active";
-      return `<div class="card acct" id="acct-${esc(a.id)}"><div class="ah"><h3><span class="rn">${esc(a.display_name)} ${pencil("account", a.id, a.display_name)}</span><span class="sub">${esc(a.app)} · ${esc(a.label)}</span></h3>
+      return `<div class="card acct" id="acct-${esc(a.id)}"><div class="ah">${icon("accounts")}<h3><span class="rn">${esc(a.display_name)} ${pencil("account", a.id, a.display_name)}</span><span class="sub">${esc(a.app)} · ${esc(a.label)}</span></h3>
           <div class="chips">${paused ? `<span class="chip warn">${esc(a.status)}</span>` : ""}${conns ? `<span class="chip ok">${conns === 1 ? "connected" : `${conns} connections`}</span>` : `<span class="chip">not connected yet</span>`}${wakes.length ? `<span class="chip">${wakes.length} wake${wakes.length > 1 ? "s" : ""}</span>` : ""}</div></div>
         <div class="field"><span class="fl">${tip("Trust", "How much this app may do. Raising it asks you to confirm.")}</span>${seg3("data-trust-of", a.id, a.trust, "Trust", a.max_trust)}<span class="small muted">${esc(TRUST_LINE[a.trust])}</span></div>
         <div class="field"><span class="fl">${agents.length > 1 ? "Agents" : "Agent"}</span><div class="small agl">${agents.map((g) => agentRow(a, g)).join("")}</div></div>
@@ -762,7 +858,7 @@ const VIEWS = {
     const caps = [...new Set(Object.values(c.capabilities).flat())].sort();
     const addOpts = [`<option value="">Add someone…</option>`, subOpt("*", "Anyone", "any agent or account"), ...acc.accounts.map((a) => subOpt(`account:${a.id}`, a.display_name, `${a.label} · all its agents`)), ...agentsOn.map((g) => subOpt(g.id, g.display_name, `${g.id} · ${appOf(g)}`)), ...caps.map((k) => subOpt(`capability:${k}`, k, "any agent with this capability"))].join("");
     const paused = c.paused;
-    V(`<div class="card"><h2>Pause</h2>
+    V(`<div class="card"><h2>Task controls</h2>
         <div class="statusline"><span class="chip ${paused ? "warn" : "ok"}">${paused ? "Paused" : "Running"}</span><span class="grow small">${paused ? "No new tasks or claims." : "Agents can create and claim tasks."}</span>
           <button type="button" class="qmark" data-tip="Pausing stops new tasks and claims at once; work already claimed may finish. Resuming asks for your passkey." aria-label="About pausing">?</button>
           <button class="${paused ? "primary" : "danger"}" id="pauseall">${paused ? "Resume all tasks" : "Pause all tasks"}</button></div>
@@ -872,7 +968,7 @@ const VIEWS = {
       const view = gen;
       const d = await api("GET", `/threads${params.size ? "?" + params : ""}`);
       if (view !== gen) return;
-      V(`<div class="card"><h2>Threads</h2><form class="row" id="thread-search">
+      V(`<div class="card"><h2>Conversations</h2><form class="row" id="thread-search">
         <input type="search" name="query" value="${esc(query)}" placeholder="Search titles or slugs" aria-label="Search thread titles or slugs">
         <button type="submit">Search</button>${query ? ' <button type="button" id="thread-search-clear">Clear</button>' : ""}
         <label class="sw"><span>Show archived</span><input type="checkbox" role="switch" id="showarch" ${showArchived ? "checked" : ""}></label>
@@ -1036,7 +1132,7 @@ const VIEWS = {
 
   async activity() {
     const d = await api("GET", "/audit?limit=100");
-    V(`<div class="card"><h2>Activity</h2>${table(["When", "Who", "What", "Trust", "Decision"], d.rows.map((r) => `<tr><td class="small">${when(r.at)}</td><td class="small">${who(r.actor_name, r.actor)}</td><td class="small">${esc(r.action)}${r.detail?.chain ? `<br><span class="muted">via ${esc(r.detail.chain.join(" → "))}</span>` : ""}</td>
+    V(`<div class="card"><h2>Event log</h2>${table(["When", "Who", "What", "Trust", "Decision"], d.rows.map((r) => `<tr><td class="small">${when(r.at)}</td><td class="small">${who(r.actor_name, r.actor)}</td><td class="small">${esc(r.action)}${r.detail?.chain ? `<br><span class="muted">via ${esc(r.detail.chain.join(" → "))}</span>` : ""}</td>
         <td>${r.effective_trust ? lvl(r.effective_trust) : ""}</td><td class="small">${esc(r.decision)}</td></tr>`), "No activity yet.", "Every agent call, sign-in and change is recorded here.")}</div>`);
   },
 
@@ -1143,7 +1239,7 @@ async function graphPage() {
   const view = { k: 1, x: 0, y: 0 }, tgt = { k: 1, x: 0, y: 0 };   // screen = center + (world + x) * k
   const off = new Set(), pos = new Map(), edgeSt = new Map(), layouts = new Map(), cache = new Map([[last, now]]);
   const vis = (n) => !off.has(n.folder);
-  const showState = (title, hint, retry) => { gstate.innerHTML = `<b>${esc(title)}</b>${hint ? `<span>${esc(hint)}</span>` : ""}${retry ? `<button class="small" id="gretry">Try again</button>` : ""}`; gstate.hidden = false; gstate.classList.toggle("on-top", !!retry); if (retry) $("#gretry").onclick = retry; };
+  const showState = (title, hint, retry) => { gstate.innerHTML = `${icon("graph")}<b>${esc(title)}</b>${hint ? `<span>${esc(hint)}</span>` : ""}${retry ? `<button class="small" id="gretry">Try again</button>` : ""}`; gstate.hidden = false; gstate.classList.toggle("on-top", !!retry); if (retry) $("#gretry").onclick = retry; };
   function size() { const r = cv.getBoundingClientRect(), d = devicePixelRatio || 1; W = r.width; Hh = r.height; cv.width = W * d; cv.height = Hh * d; ctx.setTransform(d, 0, 0, d, 0, 0); dirty = true; }
   let touched = false;   // until the user pans or zooms, a layout change re-fits the graph
   size(); const ro = new ResizeObserver(() => { size(); if (web && !touched) fit(true); }); ro.observe(cv);
@@ -1441,4 +1537,4 @@ async function graphPage() {
 }
 
 async function boot() { const r = await raw("GET", "/state"); state = r.j || {}; render(); }
-window.addEventListener("hashchange", () => render());
+window.addEventListener("hashchange", () => { window.scrollTo(0, 0); render(); });
